@@ -1,5 +1,6 @@
 collect_replies() {
-  local tasks task id reply
+  local tasks task id reply retention=$(( (${REMIND_SECONDS:-0} + 59) / 60 ))
+  [ "$retention" -gt 10080 ] || retention=10080
   tasks=$(notify_as "$1" asked) || return 0
   while read -r task; do
     id=$(jq -r .id <<<"$task")
@@ -18,12 +19,12 @@ collect_replies() {
     touch "$1/seen-$id"
   done < <(jq -c 'select(.state == "closed")' <<<"$tasks")
 
-  if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -10080 \) -print -quit)" ] &&
+  if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -$retention \) -print -quit)" ] &&
     ! jq -e 'select(.state == "open")' <<<"$tasks" >/dev/null; then
     (
       exec 8>>"$1.lock"
       flock 8
-      if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -10080 \) -print -quit 2>/dev/null)" ]; then
+      if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -$retention \) -print -quit 2>/dev/null)" ]; then
         rm -rf -- "$1"
       fi
     )
