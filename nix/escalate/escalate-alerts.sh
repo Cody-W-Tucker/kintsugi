@@ -116,6 +116,8 @@ fi
 
 status=0
 for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
+  previous_session=
+  [ -s "$host/session" ] && previous_session=$(cat "$host/session")
   session=$(session_kept_for_a_day_after_last_use "$host")
   waiting=()
   blocks=()
@@ -124,7 +126,7 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
     problem=$(directory_for "$(jq -c .labels <<<"$alert")")
     if [ ! -d "$problem" ]; then
       if older_than_remind "$problem.left-to-person" &&
-        { [ ! -s "$problem.left-to-person" ] || notify_as "$session" "done" "$(cat "$problem.left-to-person")"; }; then
+        { [ ! -s "$problem.left-to-person" ] || notify_as "${previous_session:-$session}" "done" "$(cat "$problem.left-to-person")"; }; then
         rm -f -- "$problem.left-to-person"
       fi
       mkdir "$problem"
