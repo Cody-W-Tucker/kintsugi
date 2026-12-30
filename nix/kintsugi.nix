@@ -43,7 +43,7 @@ let
     lib.mapAttrsToList (name: need: {
       inherit name need;
       source = "Home Manager user ${userName}";
-    }) (lib.attrByPath [ "kintsugi" "needs" ] { } hmUsers.${userName})
+    }) (hmUsers.${userName}.kintsugi.needs or { })
   ) (lib.attrNames hmUsers);
   needEntries =
     lib.mapAttrsToList (name: need: {
@@ -71,41 +71,39 @@ let
     entry:
     let
       names = lib.attrNames entry.need.alerts ++ lib.attrNames entry.need.objectives;
-      duplicates = lib.filter (name: builtins.length (lib.filter (other: other == name) names) > 1) (
-        lib.unique names
+      duplicates = lib.unique (
+        builtins.filter (name: builtins.length (lib.filter (other: other == name) names) > 1) names
       );
     in
     map (name: "${entry.name}.${name}") duplicates
   ) needEntries;
-  partOfByName = builtins.foldl' (
-    acc: entry: acc // { ${entry.name} = entry.need.partOf; }
-  ) { } needEntries;
+  partOfByName = lib.mergeAttrsList (
+    builtins.map (entry: { ${entry.name} = entry.need.partOf; }) needEntries
+  );
   cyclicNeeds = lib.filter (
     name:
     let
       walk =
         current: seen:
-        if lib.elem current seen then
+        if seen ? ${current} then
           true
         else if !builtins.hasAttr current partOfByName then
           false
         else if partOfByName.${current} == null then
           false
         else
-          walk partOfByName.${current} (seen ++ [ current ]);
+          walk partOfByName.${current} (seen // { ${current} = true; });
     in
-    walk name [ ]
+    walk name { }
   ) needNames;
 
-  needData = builtins.foldl' (
-    acc: entry:
-    acc
-    // {
+  needData = lib.mergeAttrsList (
+    builtins.map (entry: {
       ${entry.name} = {
         inherit (entry.need) experience partOf;
       };
-    }
-  ) { } needEntries;
+    }) needEntries
+  );
 
   watchedEntries = lib.concatMap (
     entry:
@@ -157,8 +155,10 @@ let
 
   probeObjectives = lib.concatMap (
     entry:
-    lib.mapAttrsToList (objectiveName: _: "${entry.name}.${objectiveName}") (
-      lib.filterAttrs (_: objective: objective.indicator ? probe) entry.need.objectives
+    builtins.map (objectiveName: "${entry.name}.${objectiveName}") (
+      builtins.filter (k: entry.need.objectives.${k}.indicator ? probe) (
+        builtins.attrNames entry.need.objectives
+      )
     )
   ) needEntries;
 
@@ -265,8 +265,8 @@ let
     text = commonScript + builtins.readFile ./escalate/escalate-alerts.sh;
   };
 
-  prometheusPort = lib.attrByPath [ "services" "prometheus" "port" ] 9090 config;
-  prometheusEnabled = lib.attrByPath [ "services" "prometheus" "enable" ] false config;
+  prometheusPort = config.services.prometheus.port or 9090;
+  prometheusEnabled = config.services.prometheus.enable or false;
 
   servicePath = [
     "/run/current-system/sw"
