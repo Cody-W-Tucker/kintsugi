@@ -1,0 +1,163 @@
+trusted_labels='def trusted_labels:
+  (.host // "" | test("\\A[a-z0-9][a-z0-9-]*\\z"))
+  and (.alertname // "none" | test("\\A[a-z0-9][a-z0-9-]*\\z"))
+  and all(.[]; test("\\A[A-Za-z0-9:_.@/\\\\-]{0,255}\\z"));'
+
+query() {
+  curl -fsS --max-time 30 --get --data-urlencode "query=$1" "$PROMETHEUS_API/query" |
+    jq -c "$trusted_labels"' .data.result[].metric | select(trusted_labels)'
+}
+
+directory_for() {
+  jq -r '"\(.host)/\(.alertname)"' <<<"$1" | tr '\n' -
+  jq -cS . <<<"$1" | sha256sum | cut -c1-16
+}
+
+question_waiting() {
+  local tasks open
+  tasks=$(notify_as "$1" asked) || return 0
+  open=$(jq -c 'select(.state == "open" and (.quiet | not))' <<<"$tasks") || return 0
+  [ -n "$open" ]
+}
+
+used_up_agent_tries() {
+  local problem=$1 host=$2
+  [ ! -e "$problem/handed-to-agent" ] && { [ -e "$problem.left-to-cody" ] ||
+    [ "$(find "$host" -maxdepth 1 -path "$problem.agent-try-*" -printf . | wc -c)" -ge "$MAX_TRIES" ]; }
+}
+
+close_reminder() {
+  if [ -s "$1/told-cody" ]; then
+    notify_as escalation "done" "$(cat "$1/told-cody")"
+  fi
+}
+
+close_monitoring_problem() {
+  local problem
+  problem=$(directory_for "$(jq -nc --arg host "$HOST_NAME" '{alertname: "monitoring", host: $host}')")
+  if [ -d "$problem" ] && close_reminder "$problem"; then
+    rm -rf -- "$problem"
+  fi
+}
+
+forget_recovered_problems() {
+  local steadily_reporting_hosts recent_problems host problem
+  if steadily_reporting_hosts=$(query 'count_over_time(node_load1[10m]) >= 9' | jq -r .host) &&
+    recent_problems=$(query 'last_over_time(ALERTS[10m])' | jq -c 'del(.__name__, .alertstate)' |
+      while read -r labels; do directory_for "$labels"; done); then
+    for host in $steadily_reporting_hosts; do
+      for problem in "$host"/*/; do
+        if [ -d "$problem" ] && ! grep -qxF -- "${problem%/}" <<<"$recent_problems" &&
+          close_reminder "$problem"; then
+          rm -rf -- "$problem"
+        fi
+      done
+    done
+  fi
+}
+
+session_kept_for_a_day_after_last_use() {
+  local host=$1 cutoff
+  mkdir -p "$host"
+  cutoff=$(($(date +%s) - REMIND_SECONDS))
+  if [ -z "$(find "$host" -mindepth 1 \( -type d -o -name session \) ! -newermt "@$cutoff")" ]; then
+    new_session >"$host/session"
+  fi
+  cat "$host/session"
+}
+
+prune_old_tries() {
+  local now cutoff file mtime
+  now=$(date +%s)
+  cutoff=$((now - REMIND_SECONDS))
+  while IFS= read -r -d '' file; do
+    mtime=$(stat -c %Y -- "$file" 2>/dev/null) || continue
+    if [ "$mtime" -lt "$cutoff" ]; then
+      rm -f -- "$file"
+    fi
+  done < <(find . -name '*.agent-try-*' -print0)
+}
+
+mkdir -p "$ESCALATE_STATE_DIR"
+cd "$ESCALATE_STATE_DIR"
+prune_old_tries
+if firing=$(curl -fsS --max-time 30 --retry 5 --retry-delay 60 --retry-all-errors "$PROMETHEUS_API/alerts" |
+  jq -c "$trusted_labels"' [.data.alerts[] | select(.state == "firing" and (.labels | trusted_labels))]'); then
+  close_monitoring_problem
+  forget_recovered_problems
+else
+  firing=$(jq -nc --arg host "$HOST_NAME" --arg summary "$MONITORING_DOWN" \
+    '[{labels: {alertname: "monitoring", host: $host}, annotations: {summary: $summary}}]')
+fi
+
+status=0
+for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
+  session=$(session_kept_for_a_day_after_last_use "$host")
+  waiting=()
+  blocks=()
+
+  while read -r alert; do
+    problem=$(directory_for "$(jq -c .labels <<<"$alert")")
+    if [ ! -d "$problem" ]; then
+      if older_than_remind "$problem.left-to-cody" &&
+        { [ ! -s "$problem.left-to-cody" ] || notify_as escalation "done" "$(cat "$problem.left-to-cody")"; }; then
+        rm -f -- "$problem.left-to-cody"
+      fi
+      mkdir "$problem"
+    fi
+    if [ -e "$problem/handed-to-agent" ]; then
+      if ! older_than_remind "$problem/handed-to-agent" ||
+        { [ -e "$problem/told-cody" ] && ! older_than_remind "$problem/told-cody"; } ||
+        question_waiting "$session"; then
+        continue
+      fi
+      record=$problem/told-cody
+      headline=$STILL_BROKEN
+    elif used_up_agent_tries "$problem" "$host"; then
+      record=$problem.left-to-cody
+      if { [ -e "$record" ] && ! older_than_remind "$record"; } ||
+        question_waiting "$session"; then
+        continue
+      fi
+      headline=$NEEDS_CODY
+    else
+      record=""
+    fi
+
+    block=$(problem_block "$alert" "$host")
+    summary=$(jq -r '.annotations.summary // ""' <<<"$alert")
+
+    if [ -n "$record" ]; then
+      sent=0
+      title="$headline ${summary%%. *}"
+      details=$(printf '%s\n\nChecked on %s. %s' "$block" "$(date '+%B %-d')" "$ANSWER_GOES_TO_AGENT")
+      reminder=$(notify_as "$session" ask "${title:0:180}" <<<"$details") || sent=$?
+      if [ -n "$reminder" ]; then
+        echo "$reminder" >"$record"
+        touch "$host/session"
+      elif [ "$sent" = 0 ] || [ "$sent" = "$ONLY_FALLBACK" ]; then
+        touch "$record" "$host/session"
+      fi
+      if [ "$sent" != 0 ] && [ "$sent" != "$ONLY_FALLBACK" ]; then
+        status=1
+      fi
+      continue
+    fi
+
+    waiting+=("$problem")
+    blocks+=("$block")
+  done < <(jq -c --arg host "$host" '.[] | select(.labels.host == $host)' <<<"$firing")
+
+  if [ "${#waiting[@]}" -gt 0 ]; then
+    message=$(printf '%s\n\n' "${blocks[@]}")
+    if [ -n "$INSTRUCTIONS" ]; then
+      message+=$'\n\n'"$INSTRUCTIONS"
+    fi
+    tell_agent "$session" "$message"
+    touch "$host/session"
+    for problem in "${waiting[@]}"; do
+      touch "$problem/handed-to-agent" "$problem.agent-try-$(date +%s)"
+    done
+  fi
+done
+exit "$status"
