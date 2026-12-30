@@ -249,6 +249,7 @@ let
     name = "kintsugi-repair-sessions";
     inherit runtimeInputs excludeShellChecks;
     runtimeEnv = baseEnv // {
+      ESCALATE_STATE_DIR = "/var/lib/kintsugi/escalate";
       AGENT_COMMAND = cfg.agent.command;
       AGENT_DIRECTORY = cfg.agent.directory;
       SERVICE_NAME = "kintsugi-repair-sessions";

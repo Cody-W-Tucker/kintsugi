@@ -1,3 +1,16 @@
+session_referenced() {
+  local host
+  [ -n "${ESCALATE_STATE_DIR:-}" ] && [ -d "$ESCALATE_STATE_DIR" ] || return 1
+  for host in "$ESCALATE_STATE_DIR"/*/; do
+    [ -d "$host" ] || continue
+    if grep -qxF -- "$(basename -- "$1")" "$host/session" 2>/dev/null &&
+      [ -n "$(find "$host" -mindepth 1 -type d -print -quit)" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 collect_replies() {
   local tasks task id reply retention=$(( (${REMIND_SECONDS:-0} + 59) / 60 + 1440 ))
   [ "$retention" -gt 10080 ] || retention=10080
@@ -20,11 +33,12 @@ collect_replies() {
   done < <(jq -c 'select(.state == "closed")' <<<"$tasks")
 
   if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -$retention \) -print -quit)" ] &&
+    ! session_referenced "$1" &&
     ! jq -e 'select(.state == "open")' <<<"$tasks" >/dev/null; then
     (
       exec 8>>"$1.lock"
       flock 8
-      if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -$retention \) -print -quit 2>/dev/null)" ]; then
+      if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -$retention \) -print -quit 2>/dev/null)" ] && ! session_referenced "$1"; then
         rm -rf -- "$1"
       fi
     )
