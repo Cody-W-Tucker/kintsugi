@@ -12,7 +12,7 @@ session_referenced() {
 }
 
 collect_replies() {
-  local tasks task id reply retention=$(( (${REMIND_SECONDS:-0} + 59) / 60 + 1440 ))
+  local tasks task id reply retention=$(((${REMIND_SECONDS:-0} + 59) / 60 + 1440))
   [ "$retention" -gt 10080 ] || retention=10080
   tasks=$(notify_as "$1" asked) || return 0
   while read -r task; do
