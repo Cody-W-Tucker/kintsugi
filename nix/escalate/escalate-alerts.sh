@@ -125,9 +125,11 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
   while read -r alert; do
     problem=$(directory_for "$(jq -c .labels <<<"$alert")")
     if [ ! -d "$problem" ]; then
+      closing_session=${previous_session:-$session}
+      [ -s "$problem.left-to-person.session" ] && closing_session=$(cat "$problem.left-to-person.session")
       if older_than_remind "$problem.left-to-person" &&
-        { [ ! -s "$problem.left-to-person" ] || notify_as "${previous_session:-$session}" "done" "$(cat "$problem.left-to-person")"; }; then
-        rm -f -- "$problem.left-to-person"
+        { [ ! -s "$problem.left-to-person" ] || notify_as "$closing_session" "done" "$(cat "$problem.left-to-person")"; }; then
+        rm -f -- "$problem.left-to-person" "$problem.left-to-person.session"
       fi
       mkdir "$problem"
     fi
@@ -160,6 +162,9 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
       reminder=$(notify_as "$session" ask "${title:0:180}" <<<"$details") || sent=$?
       if [ -n "$reminder" ]; then
         echo "$reminder" >"$record"
+        if [ "$record" = "$problem.left-to-person" ]; then
+          printf '%s\n' "$session" >"$record.session"
+        fi
         touch "$host/session"
       elif [ "$sent" = 0 ] || [ "$sent" = "$ONLY_FALLBACK" ]; then
         touch "$record" "$host/session"
