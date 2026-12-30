@@ -102,5 +102,7 @@
       checks = output "checks";
       devShells = output "devShells";
       formatter = output "formatter";
+      nixosModules.needs = ./nix/needs.nix;
+      homeManagerModules.needs = ./nix/needs.nix;
     };
 }
