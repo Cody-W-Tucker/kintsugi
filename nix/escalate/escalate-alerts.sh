@@ -32,10 +32,6 @@ close_reminder() {
   if [ -s "$problem/told-cody" ]; then
     notify_as "$session" "done" "$(cat "$problem/told-cody")" || return 1
   fi
-  if [ -s "$problem.left-to-cody" ]; then
-    notify_as "$session" "done" "$(cat "$problem.left-to-cody")" || return 1
-    : >"$problem.left-to-cody"
-  fi
 }
 
 close_monitoring_problem() {

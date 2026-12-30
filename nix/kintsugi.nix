@@ -37,18 +37,65 @@ let
 
   escapeTemplate = lib.replaceStrings [ "{{" ] [ ''{{ "{{" }}'' ];
 
-  hmUsers = if config ? home-manager then lib.attrValues (config.home-manager.users or { }) else [ ];
+  hmUsers = if config ? home-manager then (config.home-manager.users or { }) else { };
   hmNeedEntries = lib.concatMap (
-    user:
+    userName:
     lib.mapAttrsToList (name: need: {
       inherit name need;
-    }) (lib.attrByPath [ "kintsugi" "needs" ] { } user)
-  ) hmUsers;
+      source = "Home Manager user ${userName}";
+    }) (lib.attrByPath [ "kintsugi" "needs" ] { } hmUsers.${userName})
+  ) (lib.attrNames hmUsers);
   needEntries =
     lib.mapAttrsToList (name: need: {
       inherit name need;
+      source = "NixOS";
     }) config.kintsugi.needs
     ++ hmNeedEntries;
+
+  needNames = lib.unique (map (entry: entry.name) needEntries);
+  duplicateNeedNames = lib.filter (
+    name: builtins.length (lib.filter (entry: entry.name == name) needEntries) > 1
+  ) needNames;
+  duplicateNeedDescription = map (
+    name:
+    "`${name}` declared by ${
+      lib.concatStringsSep ", " (
+        map (entry: entry.source) (lib.filter (entry: entry.name == name) needEntries)
+      )
+    }"
+  ) duplicateNeedNames;
+  invalidNeedNames = lib.filter (
+    name: builtins.match "[A-Za-z0-9:_.@/\\\\-]{0,255}" name == null
+  ) needNames;
+  duplicateWithinNeed = lib.concatMap (
+    entry:
+    let
+      names = lib.attrNames entry.need.alerts ++ lib.attrNames entry.need.objectives;
+      duplicates = lib.filter (
+        name: builtins.length (lib.filter (other: other == name) names) > 1
+      ) (lib.unique names);
+    in
+    map (name: "${entry.name}.${name}") duplicates
+  ) needEntries;
+  partOfByName = builtins.foldl' (
+    acc: entry: acc // { ${entry.name} = entry.need.partOf; }
+  ) { } needEntries;
+  cyclicNeeds = lib.filter (
+    name:
+    let
+      walk =
+        current: seen:
+        if lib.elem current seen then
+          true
+        else if !builtins.hasAttr current partOfByName then
+          false
+        else if partOfByName.${current} == null then
+          false
+        else
+          walk partOfByName.${current} (seen ++ [ current ]);
+    in
+    walk name []
+  ) needNames;
 
   needData = builtins.foldl' (
     acc: entry:
@@ -70,6 +117,7 @@ let
         partOf = escapeTemplate (if need.partOf == null then "" else need.partOf);
       };
       alertEntries = lib.mapAttrsToList (alertName: alert: {
+        needName = name;
         name = alertName;
         kind = "alert";
         expr = alert.expr;
@@ -90,6 +138,7 @@ let
           target = "${if isMin then "at least" else "at most"} ${toString targetValue}";
         in
         {
+          needName = name;
           name = objectiveName;
           kind = "objective";
           expr = "(${objective.indicator.query}) ${operator} ${toString targetValue}";
@@ -113,10 +162,6 @@ let
     )
   ) needEntries;
 
-  watchedNames = map (entry: entry.name) watchedEntries;
-  duplicateNames = lib.filter (
-    name: builtins.length (lib.filter (entry: entry.name == name) watchedEntries) > 1
-  ) (lib.unique watchedNames);
   invalidNames = lib.filter (
     entry: builtins.match "[a-z0-9][a-z0-9-]*" entry.name == null
   ) watchedEntries;
@@ -129,6 +174,7 @@ let
     in
     {
       alert = entry.name;
+      labels = { need = entry.needName; };
       inherit (entry) expr for;
       annotations = {
         inherit (entry) summary target type;
@@ -330,9 +376,27 @@ in
           }.";
         }
         {
-          assertion = duplicateNames == [ ];
-          message = "Kintsugi alert and objective names must be unique across all needs, but these are reused: ${
-            lib.concatStringsSep ", " (map (name: "`${name}`") duplicateNames)
+          assertion = duplicateNeedNames == [ ];
+          message = "Kintsugi need names must be declared only once per machine, but these are declared more than once: ${
+            lib.concatStringsSep "; " duplicateNeedDescription
+          }.";
+        }
+        {
+          assertion = invalidNeedNames == [ ];
+          message = "Kintsugi need names must match `[A-Za-z0-9:_.@/\\\\-]{0,255}` so Prometheus labels keep them: ${
+            lib.concatStringsSep ", " (map (name: "`${name}`") invalidNeedNames)
+          }.";
+        }
+        {
+          assertion = duplicateWithinNeed == [ ];
+          message = "Kintsugi alert and objective names must be unique within a need, but these are reused: ${
+            lib.concatStringsSep ", " (map (name: "`${name}`") duplicateWithinNeed)
+          }.";
+        }
+        {
+          assertion = cyclicNeeds == [ ];
+          message = "Kintsugi `partOf` must not form a cycle, but these needs are part of themselves: ${
+            lib.concatStringsSep ", " (map (name: "`${name}`") cyclicNeeds)
           }.";
         }
         {
