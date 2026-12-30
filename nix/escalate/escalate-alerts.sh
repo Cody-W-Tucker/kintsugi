@@ -62,7 +62,7 @@ session_kept_for_a_day_after_last_use() {
   local host=$1 cutoff
   mkdir -p "$host"
   cutoff=$(($(date +%s) - REMIND_SECONDS))
-  if [ -z "$(find "$host" -mindepth 1 \( -type d -o -name session \) ! -newermt "@$cutoff")" ]; then
+  if [ ! -s "$host/session" ] || [ -z "$(find "$host" -mindepth 1 \( -type d -o -name session \) -newermt "@$cutoff")" ]; then
     new_session >"$host/session"
   fi
   cat "$host/session"
