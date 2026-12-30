@@ -65,7 +65,9 @@ services.kintsugi = {
 };
 ```
 
-`notify.command` implements the same `ask`, `done`, `asked` and `post` verbs as a message board; the option description has the full contract. `services.prometheus.enable` must be on where needs declare alerts or objectives, and `services.kintsugi.package` exposes the `escalate` command for direct reports.
+`notify.command` implements the same `ask`, `done`, `asked` and `post` verbs as a message board; the option description has the full contract. `services.prometheus.enable` must be on where needs declare alerts or objectives, and `services.kintsugi.package` exposes the `escalate <need> <summary> <runbook>` command for direct reports.
+
+Recovery depends on Prometheus scraping `node_load1` with a `host` label about every minute from the machine; without that series, a recovered problem is never cleared. Alert and objective results should carry a `host` label; a result without one is treated as belonging to this machine.
 
 ## Status
 

@@ -1,11 +1,23 @@
 trusted_labels='def trusted_labels:
   (.host // "" | test("\\A[a-z0-9][a-z0-9-]*\\z"))
   and (.alertname // "none" | test("\\A[a-z0-9][a-z0-9-]*\\z"))
-  and all(.[]; test("\\A[A-Za-z0-9:_.@/\\\\-]{0,255}\\z"));'
+  and all(.[]; test("\\A[A-Za-z0-9:_.@/\\\\-]{0,255}\\z"));
+def normalize:
+  if (.host // "") == "" then . + {host: $host} else . end;'
 
 query() {
-  curl -fsS --max-time 30 --get --data-urlencode "query=$1" "$PROMETHEUS_API/query" |
-    jq -c "$trusted_labels"' .data.result[].metric | select(trusted_labels)'
+  local response checked rejected
+  response=$(curl -fsS --max-time 30 --get --data-urlencode "query=$1" "$PROMETHEUS_API/query") || return 1
+  checked=$(jq -c --arg host "$HOST_NAME" "$trusted_labels"'
+    [ .data.result[].metric | normalize ] as $all |
+    [ $all[] | select(trusted_labels) ] as $valid |
+    { valid: $valid, rejected: (($all | length) - ($valid | length)) }
+  ' <<<"$response") || return 1
+  rejected=$(jq -r .rejected <<<"$checked")
+  if [ "$rejected" -gt 0 ]; then
+    echo "kintsugi-escalate-alerts: ignored $rejected query result(s) with untrusted labels" >&2
+  fi
+  jq -c '.valid[]' <<<"$checked"
 }
 
 directory_for() {
@@ -22,15 +34,15 @@ question_waiting() {
 
 used_up_agent_tries() {
   local problem=$1 host=$2
-  [ ! -e "$problem/handed-to-agent" ] && { [ -e "$problem.left-to-cody" ] ||
+  [ ! -e "$problem/handed-to-agent" ] && { [ -e "$problem.left-to-person" ] ||
     [ "$(find "$host" -maxdepth 1 -path "$problem.agent-try-*" -printf . | wc -c)" -ge "$MAX_TRIES" ]; }
 }
 
 close_reminder() {
   local problem=${1%/} session
   session=$(cat "$(dirname "$problem")/session")
-  if [ -s "$problem/told-cody" ]; then
-    notify_as "$session" "done" "$(cat "$problem/told-cody")" || return 1
+  if [ -s "$problem/told-person" ]; then
+    notify_as "$session" "done" "$(cat "$problem/told-person")" || return 1
   fi
 }
 
@@ -62,7 +74,7 @@ session_kept_for_a_day_after_last_use() {
   local host=$1 cutoff
   mkdir -p "$host"
   cutoff=$(($(date +%s) - REMIND_SECONDS))
-  if [ ! -s "$host/session" ] || [ -z "$(find "$host" -mindepth 1 \( -type d -o -name session \) -newermt "@$cutoff")" ]; then
+  if [ ! -s "$host/session" ] || [ -z "$(find "$host" -mindepth 1 \( -type d -o -name session -newermt "@$cutoff" \))" ]; then
     new_session >"$host/session"
   fi
   cat "$host/session"
@@ -83,8 +95,18 @@ prune_old_tries() {
 mkdir -p "$ESCALATE_STATE_DIR"
 cd "$ESCALATE_STATE_DIR"
 prune_old_tries
-if firing=$(curl -fsS --max-time 30 --retry 5 --retry-delay 60 --retry-all-errors "$PROMETHEUS_API/alerts" |
-  jq -c "$trusted_labels"' [.data.alerts[] | select(.state == "firing" and (.labels | trusted_labels))]'); then
+if raw=$(curl -fsS --max-time 30 --retry 5 --retry-delay 60 --retry-all-errors "$PROMETHEUS_API/alerts") &&
+  checked=$(jq -c --arg host "$HOST_NAME" "$trusted_labels"'
+    [ .data.alerts[] | select(.state == "firing") |
+      .labels = ((.labels // {}) | normalize) ] as $all |
+    [ $all[] | select(.labels | trusted_labels) ] as $valid |
+    { valid: $valid, rejected: (($all | length) - ($valid | length)) }
+  ' <<<"$raw"); then
+  rejected=$(jq -r .rejected <<<"$checked")
+  if [ "$rejected" -gt 0 ]; then
+    echo "kintsugi-escalate-alerts: ignored $rejected firing alert(s) with untrusted labels" >&2
+  fi
+  firing=$(jq -c '.valid' <<<"$checked")
   close_monitoring_problem
   forget_recovered_problems
 else
@@ -101,27 +123,27 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
   while read -r alert; do
     problem=$(directory_for "$(jq -c .labels <<<"$alert")")
     if [ ! -d "$problem" ]; then
-      if older_than_remind "$problem.left-to-cody" &&
-        { [ ! -s "$problem.left-to-cody" ] || notify_as "$session" "done" "$(cat "$problem.left-to-cody")"; }; then
-        rm -f -- "$problem.left-to-cody"
+      if older_than_remind "$problem.left-to-person" &&
+        { [ ! -s "$problem.left-to-person" ] || notify_as "$session" "done" "$(cat "$problem.left-to-person")"; }; then
+        rm -f -- "$problem.left-to-person"
       fi
       mkdir "$problem"
     fi
     if [ -e "$problem/handed-to-agent" ]; then
       if ! older_than_remind "$problem/handed-to-agent" ||
-        { [ -e "$problem/told-cody" ] && ! older_than_remind "$problem/told-cody"; } ||
+        { [ -e "$problem/told-person" ] && ! older_than_remind "$problem/told-person"; } ||
         question_waiting "$session"; then
         continue
       fi
-      record=$problem/told-cody
+      record=$problem/told-person
       headline=$STILL_BROKEN
     elif used_up_agent_tries "$problem" "$host"; then
-      record=$problem.left-to-cody
+      record=$problem.left-to-person
       if { [ -e "$record" ] && ! older_than_remind "$record"; } ||
         question_waiting "$session"; then
         continue
       fi
-      headline=$NEEDS_CODY
+      headline=$NEEDS_PERSON
     else
       record=""
     fi

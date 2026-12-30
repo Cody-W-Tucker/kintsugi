@@ -132,14 +132,15 @@ let
         let
           isMin = objective.target ? min;
           targetValue = if isMin then objective.target.min else objective.target.max;
+          targetValueJson = builtins.toJSON targetValue;
           operator = if isMin then "<" else ">";
-          target = "${if isMin then "at least" else "at most"} ${toString targetValue}";
+          target = "${if isMin then "at least" else "at most"} ${targetValueJson}";
         in
         {
           needName = name;
           name = objectiveName;
           kind = "objective";
-          expr = "(${objective.indicator.query}) ${operator} ${toString targetValue}";
+          expr = "(${objective.indicator.query}) ${operator} ${targetValueJson}";
           for = objective.for;
           summary = objective.summary;
           runbook = objective.runbook;
@@ -203,7 +204,7 @@ let
     ANSWER_GOES_TO_AGENT = "Your answer goes to the agent that worked on this.";
     ONLY_FALLBACK = "4";
     STILL_BROKEN = "Still broken:";
-    NEEDS_CODY = "This keeps coming back after being fixed:";
+    NEEDS_PERSON = "This keeps coming back after being fixed:";
     MONITORING_DOWN = "Monitoring on ${config.networking.hostName} has stopped answering. Other problems will go unnoticed until it is back.";
   };
 
@@ -217,6 +218,7 @@ let
   ];
 
   excludeShellChecks = [
+    "SC2016"
     "SC2089"
     "SC2090"
     "SC2329"
@@ -291,7 +293,11 @@ in
         type = types.str;
         default = "http://127.0.0.1:${toString prometheusPort}";
         defaultText = lib.literalExpression ''"http://127.0.0.1:''${toString config.services.prometheus.port}"'';
-        description = "Base URL of the Prometheus API, without `/api/v1`.";
+        description = ''
+          Base URL of the Prometheus API, without `/api/v1`.
+
+          Recovery needs `node_load1` with a `host` label scraped about every minute from this machine; without that series a recovered problem is never cleared. Alerts and objectives should carry a `host` label; when it is missing, the problem is treated as belonging to this machine.
+        '';
       };
     };
 
@@ -360,7 +366,7 @@ in
     package = mkOption {
       type = types.package;
       readOnly = true;
-      description = "The `escalate` command for consumers that report a problem directly. It accepts `<need> <summary> <runbook>` (and the older `<message> <instructions>`) and builds the same message without a reading.";
+      description = "The `escalate` command for consumers that report a problem directly. It takes `<need> <summary> <runbook>` and builds the same message without a reading.";
     };
   };
 
@@ -406,7 +412,7 @@ in
       ];
 
       services.kintsugi.package = escalate;
-      services.prometheus.rules = lib.optional (watchedEntries != [ ]) rulesJson;
+      services.prometheus.rules = lib.optional (cfg.enable && watchedEntries != [ ]) rulesJson;
     }
 
     (lib.mkIf cfg.enable {

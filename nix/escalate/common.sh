@@ -45,9 +45,24 @@ duration_since() {
   fi
 }
 
+format_reading() {
+  local raw=$1 formatted
+  [[ "$raw" =~ ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$ ]] || return 1
+  formatted=$(LC_ALL=C printf '%.2f' "$raw")
+  if [[ "$formatted" == *.* ]]; then
+    formatted=${formatted%0}
+    formatted=${formatted%0}
+    formatted=${formatted%.}
+  fi
+  if [ "$formatted" = "-0" ]; then
+    formatted=0
+  fi
+  printf '%s' "$formatted"
+}
+
 problem_block() {
   local alert=$1 host=$2
-  local summary kind value target type query runbook experience partOf activeAt duration reading threatens
+  local summary kind value target type query runbook experience partOf activeAt duration formatted reading threatens
   local parts=()
   summary=$(jq -r '.annotations.summary // ""' <<<"$alert")
   kind=$(jq -r '.annotations.kind // ""' <<<"$alert")
@@ -62,16 +77,15 @@ problem_block() {
   if [ -n "$summary" ]; then
     parts+=("$summary")
   fi
-  if [ "$kind" = "objective" ] && [ -n "$target" ] &&
-    [[ "$value" =~ ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$ ]]; then
+  if [ "$kind" = "objective" ] && [ -n "$target" ] && formatted=$(format_reading "$value"); then
     duration=$(duration_since "$activeAt")
-    reading="Reading: ${value} on ${host}. Target: ${target}."
-    if [ -n "$type" ] && [ -n "$duration" ]; then
-      reading+=" ${type} objective, missing for ${duration}."
-    elif [ -n "$type" ]; then
-      reading+=" ${type} objective."
-    elif [ -n "$duration" ]; then
-      reading+=" Missing for ${duration}."
+    if [ -n "$type" ]; then
+      reading="${type^}: ${formatted} on ${host}. Target: ${target}."
+    else
+      reading="Reading: ${formatted} on ${host}. Target: ${target}."
+    fi
+    if [ -n "$duration" ]; then
+      reading+=" Off target for ${duration}."
     fi
     parts+=("$reading")
   fi
