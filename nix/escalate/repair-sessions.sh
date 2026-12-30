@@ -1,0 +1,100 @@
+session_referenced() {
+  local host
+  [ -n "${ESCALATE_STATE_DIR:-}" ] && [ -d "$ESCALATE_STATE_DIR" ] || return 1
+  for host in "$ESCALATE_STATE_DIR"/*/; do
+    [ -d "$host" ] || continue
+    if grep -qxF -- "$(basename -- "$1")" "$host/session" 2>/dev/null &&
+      [ -n "$(find "$host" -mindepth 1 -type d -print -quit)" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+collect_replies() {
+  local tasks task id reply retention=$(((${REMIND_SECONDS:-0} + 59) / 60 + 1440))
+  [ "$retention" -gt 10080 ] || retention=10080
+  tasks=$(notify_as "$1" asked) || return 0
+  while read -r task; do
+    id=$(jq -r .id <<<"$task")
+    if [ -e "$1/seen-$id" ]; then
+      continue
+    fi
+    reply=$(jq -r 'if .closed_reason == "answered" then "The person answered \"\(.title)\":\n\(.answer // "The answer was deleted. Ask again.")"
+      elif .closed_reason == "dismissed" and (.quiet | not) then "The person dismissed \"\(.title)\" without answering. Do not do what it asked about."
+      else empty end' <<<"$task")
+    if [ -n "$reply" ]; then
+      if [ -n "$INSTRUCTIONS" ]; then
+        reply+=$'\n\n'"$INSTRUCTIONS"
+      fi
+      tell_agent "$1" "$reply"
+    fi
+    touch "$1/seen-$id"
+  done < <(jq -c 'select(.state == "closed")' <<<"$tasks")
+
+  if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -$retention \) -print -quit)" ] &&
+    ! session_referenced "$1" &&
+    ! jq -e 'select(.state == "open")' <<<"$tasks" >/dev/null; then
+    (
+      exec 8>>"$1.lock"
+      flock 8
+      if [ -z "$(find "$1" \( -name 'prompt-*' -o -mmin -$retention \) -print -quit 2>/dev/null)" ] && ! session_referenced "$1"; then
+        rm -rf -- "$1"
+      fi
+    )
+  fi
+}
+
+add_to_history() {
+  if ! printf '**%s**\n\n%s\n' "$2" "${3:0:6000}" |
+    BOARD_SESSION=$1 BOARD_FROM=repair timeout 60 "$NOTIFY_COMMAND" post repairs >/dev/null; then
+    echo "kintsugi-repair-sessions: could not post $1's summary to the repairs channel" >&2
+  fi
+}
+
+run_agent() {
+  local session=$1 prompts=("$1"/prompt-*) text headline summary="" task="" status=0
+  if [ ! -e "${prompts[0]}" ]; then
+    return 0
+  fi
+  text=$(cat "${prompts[@]}")
+  headline=${text%%$'\n'*}
+  headline=${headline%%. *}
+  if summary=$(cd "$AGENT_DIRECTORY" && export BOARD_SESSION="$session" && export BOARD_FROM=agent && printf '%s' "$text" | timeout 4h "$AGENT_COMMAND" "$session"); then
+    summary=${summary:-The agent finished without a summary.}
+  else
+    summary="$NO_AGENT The agent stopped with an error."$'\n\n'"$summary"
+    task=$(notify_as repair-failed ask "$NO_AGENT ${headline:0:180}" <<<"$text"$'\n\n'"The agent stopped with an error at $(date '+%H:%M on %B %-d'). To see why: journalctl -u $SERVICE_NAME. Answers here do not start an agent.") || status=$?
+  fi
+  rm -f "${prompts[@]}"
+  echo "$summary"
+  add_to_history "$session" "${headline:0:180}" "$summary"
+  if [ "$status" != 0 ] && [ "$status" != "$ONLY_FALLBACK" ]; then
+    if [ -n "$task" ]; then
+      echo "kintsugi-repair-sessions: task $task was created for $session, but the person was not notified" >&2
+    else
+      echo "kintsugi-repair-sessions: no task could be created for $session's failed repair, and the person was not notified" >&2
+    fi
+    return 1
+  fi
+}
+
+handle() {
+  exec 9>>"$1/lock"
+  flock -n 9 || return 0
+  collect_replies "$1" 9>&-
+  if [ -d "$1" ]; then
+    run_agent "$1" 9>&-
+  fi
+}
+
+POLL_SECONDS=${POLL_SECONDS:-15}
+mkdir -p "$REPAIR_DIR"
+cd "$REPAIR_DIR"
+until [ "$SECONDS" -ge 3600 ] && [ -z "$(jobs -rp)" ]; do
+  for session in ses_kintsugi_*/; do
+    [ -d "$session" ] || continue
+    handle "${session%/}" &
+  done
+  sleep "$POLL_SECONDS"
+done

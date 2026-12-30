@@ -50,6 +50,30 @@ kintsugi.needs.backups = {
 
 Only `experience` is required, so a need can start as one sentence. [nix/needs.nix](nix/needs.nix) describes every field.
 
+## Repair
+
+Import `nixosModules.default` to import the needs module and add `services.kintsugi`. It generates Prometheus rules from every alert and query objective, watches the firing alerts, starts an agent with the need's experience, reading, query and runbook, and brings the person's answer back to the same session.
+
+```nix
+services.kintsugi = {
+  enable = true;
+  user = "repair";
+  prometheus.url = "http://127.0.0.1:9090";
+  agent.command = "/run/current-system/sw/bin/repair-agent";
+  agent.directory = "/var/lib/repair";
+  notify.command = "/run/current-system/sw/bin/notify";
+};
+```
+
+`notify.command` implements the same `ask`, `done`, `asked` and `post` verbs as a message board; the option description has the full contract. `services.prometheus.enable` must be on where needs declare alerts or objectives, and `services.kintsugi.package` exposes the `escalate <need> <summary> <runbook>` command for direct reports.
+
+Recovery depends on Prometheus scraping `node_load1` with a `host` label about every minute from the machine; without that series, a recovered problem is never cleared. Alert and objective results should carry a `host` label; a result without one is treated as belonging to this machine.
+
 ## Status
 
-Early. The schema can be declared and is checked when the configuration evaluates, but nothing watches objectives or alerts yet: no probe runs, no alert rules are generated and no agent is sent.
+Early. Alerts and query objectives are watched and repaired by the default module, with reminders, three tries, a ten-minute steady recovery and the monitoring-down problem. The option description of `services.kintsugi.notify.command` documents the notification contract.
+
+Still to come:
+
+- Running probes. An objective with `indicator.probe` is part of the schema, but the default module fails evaluation on one until probes run.
+- "Tried before" history, `kin status` and `kin seams`.

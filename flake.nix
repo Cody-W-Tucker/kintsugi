@@ -102,6 +102,7 @@
       checks = output "checks";
       devShells = output "devShells";
       formatter = output "formatter";
+      nixosModules.default = ./nix/kintsugi.nix;
       nixosModules.needs = ./nix/needs.nix;
       homeManagerModules.needs = ./nix/needs.nix;
     };
