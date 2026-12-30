@@ -46,10 +46,10 @@ kintsugi.needs.backups = {
 
 - An **objective** says what good looks like: a reading and the target it must meet.
 - An **alert** catches trouble before anyone feels it, such as a filling disk.
-- A **probe** prints its reading as one number. Printing nothing means there was no activity to measure, and failing means it could not tell.
+- A **probe** prints its reading as one number. Printing nothing means there was no activity to measure, and failing means it could not tell, which never counts as met.
 
 Only `experience` is required, so a need can start as one sentence. [nix/needs.nix](nix/needs.nix) describes every field.
 
 ## Status
 
-Early. The schema can be declared and is checked when the configuration evaluates, but nothing watches objectives or alerts yet: no probe runs and no agent is sent.
+Early. The schema can be declared and is checked when the configuration evaluates, but nothing watches objectives or alerts yet: no probe runs, no alert rules are generated and no agent is sent.

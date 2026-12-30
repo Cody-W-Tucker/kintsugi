@@ -71,7 +71,7 @@ let
             description = "The highest reading that still meets the objective.";
           };
         };
-        description = "The floor: the reading it must stay at or above (`min`), or at or below (`max`).";
+        description = "The threshold the reading must meet: at or above (`min`), or at or below (`max`).";
       };
     };
   };
