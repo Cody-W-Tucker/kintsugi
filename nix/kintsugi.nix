@@ -71,9 +71,9 @@ let
     entry:
     let
       names = lib.attrNames entry.need.alerts ++ lib.attrNames entry.need.objectives;
-      duplicates = lib.filter (
-        name: builtins.length (lib.filter (other: other == name) names) > 1
-      ) (lib.unique names);
+      duplicates = lib.filter (name: builtins.length (lib.filter (other: other == name) names) > 1) (
+        lib.unique names
+      );
     in
     map (name: "${entry.name}.${name}") duplicates
   ) needEntries;
@@ -94,7 +94,7 @@ let
         else
           walk partOfByName.${current} (seen ++ [ current ]);
     in
-    walk name []
+    walk name [ ]
   ) needNames;
 
   needData = builtins.foldl' (
@@ -174,7 +174,9 @@ let
     in
     {
       alert = entry.name;
-      labels = { need = entry.needName; };
+      labels = {
+        need = entry.needName;
+      };
       inherit (entry) expr for;
       annotations = {
         inherit (entry) summary target type;
@@ -377,9 +379,7 @@ in
         }
         {
           assertion = duplicateNeedNames == [ ];
-          message = "Kintsugi need names must be declared only once per machine, but these are declared more than once: ${
-            lib.concatStringsSep "; " duplicateNeedDescription
-          }.";
+          message = "Kintsugi need names must be declared only once per machine, but these are declared more than once: ${lib.concatStringsSep "; " duplicateNeedDescription}.";
         }
         {
           assertion = invalidNeedNames == [ ];
