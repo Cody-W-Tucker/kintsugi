@@ -6,6 +6,50 @@ NixOS makes sure your software is installed as declared. Kintsugi is for what ha
 
 It is named after the craft of mending broken pottery with gold, where the repair stays visible and the bowl is worth more for it.
 
+## Declare a need
+
+Import `nixosModules.needs`, or `homeManagerModules.needs` in Home Manager, and declare each need beside the service that serves it:
+
+```nix
+kintsugi.needs.backups = {
+  experience = "If I delete something, or a disk or database dies, last night's copies bring it back.";
+
+  objectives = { pkgs, ... }: {
+    snapshot-recent = {
+      type = "freshness";
+      indicator.query = "(time() - max by (host) (restic_backup_timestamp)) / 3600";
+      target.max = 30;
+      summary = "The server has not backed up lately.";
+      runbook = "If the backup needs rerunning after the fix, give me the command.";
+    };
+    restore-works = {
+      type = "durability";
+      indicator.probe = pkgs.writeShellApplication {
+        name = "restore-works";
+        text = builtins.readFile ./restore-works.sh;
+      };
+      interval = "30d";
+      target.min = 100;
+      summary = "A test restore from the backup failed.";
+      runbook = "Find which files or database did not come back. Never prune snapshots.";
+    };
+  };
+
+  alerts.disk-full = {
+    expr = "node_filesystem_avail_bytes / node_filesystem_size_bytes * 100 < 10";
+    for = "10m";
+    summary = "The {{ $labels.host }} backup disk is almost full.";
+    runbook = "Find what is growing and stop it at the source.";
+  };
+};
+```
+
+- An **objective** says what good looks like: a reading and the target it must meet.
+- An **alert** catches trouble before anyone feels it, such as a filling disk.
+- A **probe** prints its reading as one number. Printing nothing means there was no activity to measure, and failing means it could not tell, which never counts as met.
+
+Only `experience` is required, so a need can start as one sentence. [nix/needs.nix](nix/needs.nix) describes every field.
+
 ## Status
 
-Early. The repository is being set up, and nothing here is ready to use yet.
+Early. The schema can be declared and is checked when the configuration evaluates, but nothing watches objectives or alerts yet: no probe runs, no alert rules are generated and no agent is sent.
