@@ -165,7 +165,6 @@ let
   invalidNames = lib.filter (
     entry: builtins.match "[a-z0-9][a-z0-9-]*" entry.name == null
   ) watchedEntries;
-  reservedNames = lib.filter (entry: entry.name == "monitoring") watchedEntries;
   hasWatching = lib.any (entry: entry.need.alerts != { } || entry.need.objectives != { }) needEntries;
 
   ruleFor =
@@ -374,12 +373,6 @@ in
           assertion = invalidNames == [ ];
           message = "Kintsugi alert and objective names must match `[a-z0-9][a-z0-9-]*`: ${
             lib.concatStringsSep ", " (map (entry: "`${entry.name}`") invalidNames)
-          }.";
-        }
-        {
-          assertion = reservedNames == [ ];
-          message = "Kintsugi alert and objective names must not be `monitoring`, which is reserved for the monitoring-down problem: ${
-            lib.concatStringsSep ", " (map (entry: "`${entry.needName}.${entry.name}`") reservedNames)
           }.";
         }
         {
