@@ -27,8 +27,14 @@ used_up_agent_tries() {
 }
 
 close_reminder() {
-  if [ -s "$1/told-cody" ]; then
-    notify_as escalation "done" "$(cat "$1/told-cody")"
+  local problem=${1%/} session
+  session=$(cat "$(dirname "$problem")/session")
+  if [ -s "$problem/told-cody" ]; then
+    notify_as "$session" "done" "$(cat "$problem/told-cody")" || return 1
+  fi
+  if [ -s "$problem.left-to-cody" ]; then
+    notify_as "$session" "done" "$(cat "$problem.left-to-cody")" || return 1
+    : >"$problem.left-to-cody"
   fi
 }
 
@@ -100,7 +106,7 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
     problem=$(directory_for "$(jq -c .labels <<<"$alert")")
     if [ ! -d "$problem" ]; then
       if older_than_remind "$problem.left-to-cody" &&
-        { [ ! -s "$problem.left-to-cody" ] || notify_as escalation "done" "$(cat "$problem.left-to-cody")"; }; then
+        { [ ! -s "$problem.left-to-cody" ] || notify_as "$session" "done" "$(cat "$problem.left-to-cody")"; }; then
         rm -f -- "$problem.left-to-cody"
       fi
       mkdir "$problem"
