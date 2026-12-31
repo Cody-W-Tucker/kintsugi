@@ -205,7 +205,10 @@ tree() {
 probe_status() {
   local host=$1 attribute=$2 program=$3 home status=0
   probe_build_failed=0
-  nix build --option warn-dirty false --no-link "$root#nixosConfigurations.\"$host\".$attribute" >&2 || { probe_build_failed=1; return 1; }
+  nix build --option warn-dirty false --no-link "$root#nixosConfigurations.\"$host\".$attribute" >&2 || {
+    probe_build_failed=1
+    return 1
+  }
   home=$(mktemp -d)
   (cd "$home" && HOME=$home timeout 600 "$program" >&2) || status=$?
   rm -rf "$home"
