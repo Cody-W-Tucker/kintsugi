@@ -61,6 +61,8 @@ let
           servedBy = [
             "services.openssh"
             "services.gone"
+            "users.users.root"
+            "users.users.gone"
           ];
         };
       }
@@ -98,6 +100,10 @@ assert lib.assertMsg (
     {
       need = "remote-shell";
       component = "services.gone";
+    }
+    {
+      need = "remote-shell";
+      component = "users.users.gone";
     }
   ]
 ) "servedBy naming an untracked component is missing: ${builtins.toJSON result.missing}";
