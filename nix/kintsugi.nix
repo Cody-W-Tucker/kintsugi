@@ -375,7 +375,7 @@ in
     };
 
     workarounds = {
-      enable = lib.mkEnableOption "a scheduled check that gives an agent every `kintsugi.workarounds` entry that is past its review date or no longer needed";
+      enable = lib.mkEnableOption "a scheduled check that gives an agent every `kintsugi.workarounds` entry that is past its review date, no longer needed, or whose test could not tell";
       configuration = mkOption {
         type = types.str;
         default = cfg.agent.directory;

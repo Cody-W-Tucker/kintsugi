@@ -28,7 +28,8 @@ shows one need and its parts.
 measured against today, with the need each one keeps, and gives the removal
 steps for each one that is past its review date or no longer needed. `--test`
 also builds and runs each workaround's probe, which can take minutes. `--json`
-prints only the entries to act on, for a script, and exits 1 when any host's
+prints only the entries to act on (past their review date, no longer needed,
+or whose test could not tell), for a script, and exits 1 when any host's
 entries could not be read.
 
 The others are reports: they always exit 0.
