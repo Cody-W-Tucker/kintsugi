@@ -268,6 +268,22 @@ let
     text = commonScript + builtins.readFile ./escalate/escalate-alerts.sh;
   };
 
+  kin = import ./kin { inherit pkgs; };
+
+  checkWorkarounds = pkgs.writeShellApplication {
+    name = "kintsugi-workarounds";
+    runtimeInputs = runtimeInputs ++ [
+      pkgs.git
+      kin
+    ];
+    inherit excludeShellChecks;
+    runtimeEnv = baseEnv // {
+      CONFIGURATION = cfg.workarounds.configuration;
+      WORKAROUND_INSTRUCTIONS = cfg.workarounds.instructions;
+    };
+    text = commonScript + builtins.readFile ./escalate/workarounds.sh;
+  };
+
   prometheusPort = config.services.prometheus.port or 9090;
   prometheusEnabled = config.services.prometheus.enable or false;
 
@@ -355,6 +371,30 @@ in
         type = types.ints.positive;
         default = 3;
         description = "How many times a recurring problem is given to the agent before the person is asked about it.";
+      };
+    };
+
+    workarounds = {
+      enable = lib.mkEnableOption "a scheduled check that gives an agent every `kintsugi.workarounds` entry that is past its review date or no longer needed";
+      configuration = mkOption {
+        type = types.str;
+        default = cfg.agent.directory;
+        defaultText = lib.literalExpression "config.services.kintsugi.agent.directory";
+        description = "Git checkout of the flake whose hosts are checked. The check fetches its `origin` and reads the latest commit of the default branch, leaving the checked out files as they are.";
+      };
+      startAt = mkOption {
+        type = types.str;
+        default = "03:00";
+        description = "When to check, as a systemd calendar expression.";
+      };
+      instructions = mkOption {
+        type = types.str;
+        default = ''
+          Take these one at a time, following the `kintsugi-workarounds` skill, and deliver each as its own change.
+          No longer needed: remove it. Past its review date: check upstream first, then remove it if upstream fixed it, or set a new review date and add what you learned to its reason. If its test could not tell, fix the test.
+          Merge a removal yourself only when you tested here, by running something, that the need it keeps is still met without the workaround, and the change's checks pass. When only the person can judge that, such as how something looks or works on a machine you cannot test, open the change and ask them before merging. If you cannot tell whether a workaround is still needed, ask them.
+          This merge rule comes before any general one below.'';
+        description = "What the agent is told about the workarounds it is given, before `services.kintsugi.instructions`.";
       };
     };
 
@@ -446,6 +486,22 @@ in
             StateDirectory = "kintsugi";
             ExecStart = lib.getExe escalateAlerts;
             TimeoutStartSec = "30min";
+          };
+        };
+
+        services.kintsugi-workarounds = lib.mkIf cfg.workarounds.enable {
+          description = "Hand workarounds that ran out to an agent";
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          restartIfChanged = false;
+          startAt = cfg.workarounds.startAt;
+          path = servicePath;
+          serviceConfig = {
+            Type = "oneshot";
+            User = cfg.user;
+            StateDirectory = "kintsugi";
+            ExecStart = lib.getExe checkWorkarounds;
+            TimeoutStartSec = "2h";
           };
         };
 

@@ -12,25 +12,33 @@
     due: [.[] | select(.reviewBy <= $today)],
     hasProbe: any(.[]; .probe != null)
   })
-| sort_by(.reviewBy, .name, .scope) as $all
-| [
-    $all[]
-    | (
+| map(
+    .act = (
       if (.gone | length) > 0 and (.needed | length) == 0 then
-        ([.gone[] | if .fixed then .messages.fixed else .messages.obsolete end] | unique | map("  " + .))[]
+        ([.gone[] | if .fixed then .messages.fixed else .messages.obsolete end] | unique)
       elif (.gone | length) > 0 then
-        (
-          "  Workaround `\(.name)` is no longer needed on \([.gone[].host] | unique | join(", ")), but still is on \(.needed | join(", ")). Keep its code while any host needs it."
-            + (if (.due | length) > 0 then " " + ([.due[].messages.due] | unique | join(" ")) else "" end),
-          ([.gone[] | if .fixed then .messages.fixed else .messages.obsolete end] | unique | map("  " + .))[]
-        )
+        [
+          "Workaround `\(.name)` is no longer needed on \([.gone[].host] | unique | join(", ")), but still is on \(.needed | join(", ")). Keep its code while any host needs it."
+            + (if (.due | length) > 0 then " " + ([.due[].messages.due] | unique | join(" ")) else "" end)
+        ]
+          + ([.gone[] | if .fixed then .messages.fixed else .messages.obsolete end] | unique)
       elif (.due | length) > 0 then
-        ([.due[].messages.due] | unique | map("  " + .))[]
-      else empty
+        ([.due[].messages.due] | unique)
+      else []
       end
     )
-  ] as $act
-| "\($all | length) workarounds, soonest review first:",
+  )
+| sort_by(.reviewBy, .name, .scope) as $all
+| if $json then
+    [
+      $all[]
+      | .act += [.name as $name | $unclear[] | select(.name == $name) | .text]
+      | select(.act != [])
+      | {name, scope, hosts, act}
+    ]
+  else
+    [$all[].act[] | "  " + .] as $act
+    | "\($all | length) workarounds, soonest review first:",
   ($all[]
     | . as $e
     | "  \($e.reviewBy) \($e.name) (\($e.hosts | join(", ")))"
@@ -39,3 +47,4 @@
       + (if ($e.keeps | length) == 0 then "names no need" else "keeps \($e.keeps | join(", "))" end)
       + (if $e.hasProbe then (if $tested then ", tested" else ", has a test" end) else "" end)),
   (if ($act | length) == 0 then "", "None is past its review date or known to be unneeded." else "", "Act on these:", $act[] end)
+  end
