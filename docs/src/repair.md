@@ -15,7 +15,8 @@ flowchart TB
   escalate["escalate, for direct reports"]
   recovery["Recovery: alert gone, host reporting steadily"]
   probeObj["Probe objective declared in a need"]
-  g1["GAP: probe objectives are refused, not run"]:::gap
+  probeRun["Probe runner, on its own timer"]
+  exporter["Node exporter textfile collector"]
   g2["GAP: no record of each repair's cause, fix, and whether it held"]:::gap
 
   prom -->|"hands firing problems to"| checker
@@ -28,8 +29,10 @@ flowchart TB
   checker -->|"checks steady reporting and recent alerts for"| recovery
   recovery -->|"closes the reminder task, leaving any left-to-person task open, through"| board
   escalate -->|"opens a quiet task and queues a prompt in a new session"| queue
-  probeObj -.-> g1
-  g1 -.-> checker
+  probeObj -->|"runs as the Kintsugi user once its interval has passed"| probeRun
+  probeRun -->|"writes its reading for"| exporter
+  exporter -->|"carries the reading into"| prom
+  agent -->|"reruns to check the fix, recording the new reading"| probeRun
   summary -.-> g2
   g2 -.-> agent
   g2 -.-> person
@@ -41,7 +44,7 @@ flowchart TB
 
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
-| Default module | Builds Prometheus rules, the checker and session services, and the direct command | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
+| Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, and the direct command | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
 | Escalation scripts | Checker, session runner, direct reports, and shared message building | [nix/escalate/](../../nix/escalate/) |
 
 ## Alert checker
@@ -57,6 +60,18 @@ You get one queued prompt per new problem, with its reading, target, and runbook
 - Each problem has its own repair session, recorded beside the problem.
 - The checker holds the queue: a problem that cleared while waiting never starts an agent.
 - While an agent has queued work on a machine, the checker hands out no new problem there.
+
+## Probe objectives
+
+A probe objective alerts like a query objective, so an agent starts only when its recorded reading is off target.
+
+- **What goes in:** each probe, as the Kintsugi user; its timer ticks at least hourly and skips until its interval has passed since the last successful run.
+- **What comes out:** one number becomes the reading; nothing means no activity, and no reading reaches Prometheus.
+- Failing, or printing anything but one number, keeps the last reading and is retried at the next tick.
+- If not knowing goes on, an `<objective>-unclear` alert fires, and the checker hands it over like any other.
+- **Who uses it:** Prometheus, through the node exporter's textfile collector; an agent rechecking its fix runs the same runner, which records the new reading.
+- **What it relies on:** the node exporter enabled, without which evaluation refuses a host declaring a probe objective.
+- [Decisions](../../docs/decisions.md) records why rechecking records, rather than only reporting.
 
 ## Repair sessions and the agent
 
@@ -108,6 +123,5 @@ Other software can report a problem without Prometheus, in a fresh session of it
 
 | Gap | What it costs you | A way to close it |
 | --- | --- | --- |
-| Probe objectives are refused, not run | Checks that need running a program cannot be declared | Schedule each probe at its interval and feed its reading to the checker |
 | No seam joins a repair to its problem, its cause and fix, later sessions, or a later check whether it held | The only record is the summary posted to the repairs channel, and nothing checks later whether the fix held | Keep one record per repair linking those, list earlier tries for a fresh session, and report from it what is holding and what is broken |
 

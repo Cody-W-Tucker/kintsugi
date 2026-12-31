@@ -30,7 +30,7 @@ Only `experience` is required, so a need can start as one sentence.
 
 ## Import the modules
 
-- `nixosModules.default` adds repair: it generates Prometheus rules from alerts and query objectives, watches firing alerts, and sends an agent.
+- `nixosModules.default` adds repair: it generates Prometheus rules from alerts and objectives, watches firing alerts, and sends an agent.
 - `nixosModules.needs` declares needs alone; `nixosModules.workarounds` declares dated workarounds alone.
 - Home Manager mirrors the last two as `homeManagerModules.needs` and `homeManagerModules.workarounds`.
 

@@ -14,7 +14,6 @@ flowchart TB
   partof["Part of: a larger need"]
   rules["Prometheus rules"]
   coverage["Coverage compares hosts with needs"]
-  refused["Evaluation refuses the declaration"]
 
   person -->|"declares"| need
   need -->|"declares"| alerts
@@ -24,7 +23,7 @@ flowchart TB
   need -->|"nests under"| partof
   alerts -->|"become rules"| rules
   query -->|"become rules"| rules
-  probe -->|"are refused by"| refused
+  probe -->|"run on timers, and reach Prometheus through the node exporter as"| rules
   served -->|"explains components to"| coverage
   partof -->|"nests under in the tree"| coverage
 ```
@@ -35,7 +34,7 @@ flowchart TB
 | --- | --- | --- |
 | Need | Experience plus optional alerts, objectives, locations, components, and a parent need | [nix/needs.nix](../../nix/needs.nix) |
 | Objectives and alerts | Each names a reading, a target or expression, a summary, and a runbook | [nix/needs.nix](../../nix/needs.nix) |
-| Probe indicator | A program that prints one number, or nothing, or fails | [nix/needs.nix](../../nix/needs.nix) |
+| Probe indicator | A program run on its interval, printing one number, or nothing, or failing | [nix/needs.nix](../../nix/needs.nix) |
 
 ## Need
 
@@ -53,7 +52,7 @@ The experience is the only required field, so a need can start as one sentence b
 
 An objective or alert turns the experience into something that can fire, in the person's terms.
 
-- **What goes in:** a PromQL reading for a query objective, or a PromQL expression for an alert.
+- **What goes in:** a PromQL reading for a query objective, a program for a probe objective, or a PromQL expression for an alert.
 - **What comes out:** Prometheus rules in one group, labelled with the need each one belongs to.
 - **Who uses it:** Prometheus evaluates them; the repair checker sends firing problems to an agent.
 - **What it relies on:** Prometheus enabled where needs declare alerts or objectives, plus how long the condition must last.
@@ -63,9 +62,14 @@ An objective or alert turns the experience into something that can fire, in the 
 
 ## Probe indicator
 
-A probe objective is declared but not run, so evaluation fails until a runner exists and you use a query objective instead.
+A probe objective runs a program on its interval instead of querying Prometheus, so you can watch what Prometheus cannot already see.
 
-- **What it relies on:** nothing runs a probe objective yet, in NixOS or in Home Manager alike.
-- [Repair](repair.md) draws the missing runner as a gap.
+- **What goes in:** the program and its `interval`: it prints one number, or nothing, or fails.
+- **What comes out:** a reading Prometheus compares with the target, exactly as for a query objective.
+- **What it relies on:** the default module, whose timers run the program, and an enabled node exporter carrying its reading.
+- Printing nothing means no activity: there is no reading, and so no alert.
+- Failing, or printing anything but one number, means it could not tell: the last reading is kept.
+- If that goes on, a `<objective>-unclear` alert follows, and evaluation refuses that name for another alert or objective.
+- **What you can change:** the program, the interval, and the target, summary, and runbook, as for any objective.
 - A workaround's probe is a different program with the same field name, reproducing a breakage without the workaround.
 - `kin workarounds --test` runs that other probe, and [Workarounds](workarounds.md) covers it.
