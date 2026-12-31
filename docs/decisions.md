@@ -11,3 +11,7 @@ A firing alert or recovery metric without a `host` label is treated as belonging
 ## Problem identity is need plus name
 
 A problem is identified by its need plus its alert or objective name, through the generated rule's `need` label, not by the bare name. No alert or objective name is reserved: the synthetic monitoring-down problem has no `need` label, so its state directory always differs from a declared rule named `monitoring`. Two needs may both declare an alert or objective with the same name, while one need may not reuse a name between its alerts and objectives.
+
+## Components and coverage, not roots
+
+What runs on a host because someone outside the project uses it is a component, the software catalog word, and a component no need explains is uncovered. Kiwari called these roots, which said nothing to a reader. `need` stays because the industry's "critical user journey" is longer and less clear, and `servedBy` and `partOf` stay so existing declarations keep working. Comparing hosts with needs lives here, where needs are defined; finding code nothing calls stays in Kiwari, because it is about code rather than what someone relies on.

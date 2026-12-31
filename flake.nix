@@ -64,6 +64,7 @@
           packages = {
             turn-check = inputs.kiwari.packages.${system}.turn-check;
             skills = inputs.kiwari.packages.${system}.kiwari;
+            kin = import ./nix/kin { inherit pkgs; };
           };
 
           checks = {
@@ -73,6 +74,7 @@
               touch $out
             '';
             formatting = formatter.check self;
+            coverage = import ./nix/checks/coverage.nix { inherit pkgs; };
           }
           // inputs.kiwari.lib.workaroundChecks {
             inherit pkgs needs;
