@@ -50,6 +50,10 @@ kintsugi.needs.backups = {
 
 Only `experience` is required, so a need can start as one sentence. [nix/needs.nix](nix/needs.nix) describes every field.
 
+## Coverage
+
+`nix run .#kin -- coverage` compares what runs on each NixOS host with the needs that explain it, and lists each host's uncovered components — the things no need explains — and any need naming a component the host no longer has. `coverage --changed` lists only what this change adds or breaks since the merge base. `needs` prints every host's needs as a tree, with the components serving each one. These are reports and always exit 0; `kin --help` gives the details.
+
 ## Repair
 
 Import `nixosModules.default` to import the needs module and add `services.kintsugi`. It generates Prometheus rules from every alert and query objective, watches the firing alerts, starts an agent with the need's experience, reading, query and runbook, and brings the person's answer back to the same session.
