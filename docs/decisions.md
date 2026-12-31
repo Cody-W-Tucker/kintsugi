@@ -2,7 +2,7 @@
 
 ## Recovery leaves the left-to-person task open
 
-A problem that has used up its agent tries still needs the person after a brief recovery, so recovery (`forget_recovered_problems` and the monitoring close) closes only the `told-person` reminder and leaves `left-to-person` open until the problem returns after the remind interval, when the expired record is closed and removed. The record stores the session that created the task alongside its id, and that stored session is used for the close, because the host session may have rotated in between; pre-existing records without one fall back to the host's previous session. This is deliberate ported behavior, not a missed close.
+A problem that has used up its agent tries still needs the person after a brief recovery, so recovery (`forget_recovered_problems` and the monitoring close) closes only the `told-person` reminder and leaves `left-to-person` open until the problem returns after the remind interval, when the expired record is closed and removed. The record stores the session that created the task alongside its id, and that stored session is used for the close, because the problem's session may have rotated in between. This is deliberate ported behavior, not a missed close.
 
 ## A missing host label means this machine
 
@@ -22,4 +22,10 @@ A workaround runs out because time passed or upstream moved, not because of a ch
 
 Probes run from `kin workarounds --test` and never as a flake check, because a fix upstream should start a removal rather than fail the checks of an unrelated change. Builds warn by the date of the last commit, so one commit always warns the same way, while `kin workarounds` uses today's date, so a quiet repository cannot hide an overdue one.
 
-The nightly check gives one agent the whole list, because workarounds often share a file and separate agents would collide. An entry is not given out again while the repair session that has it still exists, which is while a question to the person is open and about a week after its last activity, so a review nobody finished comes back by itself.
+Nothing checks workarounds on a schedule. Updating the system is what makes one unnecessary, and the build that follows already says so with the removal steps, so whoever updates removes it then. A nightly check that gave the whole list to an agent existed for a day and was removed, because it started an agent when nothing was broken.
+
+## One problem per agent, one at a time
+
+Each problem has its own repair session, and a machine's next problem is handed out only when no agent is working on that machine. Earlier, one session per machine received every open problem, which gave an agent too much to hold and mixed unrelated faults into one conversation.
+
+The checker holds the queue rather than the session runner, because it reads what is firing right now each time. A problem whose shared cause an earlier agent fixed has stopped firing by its turn, so no agent starts for it. The longest-firing problem goes first. Answers from the person skip the queue, so a session waiting for one never holds up the machine and an answer never waits for another repair. Problems reported directly with `escalate` skip it too, since nothing fires that could be read again later.
