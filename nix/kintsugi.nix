@@ -167,7 +167,7 @@ let
           name = unclearName objectiveName;
           kind = "alert";
           expr = probe.unclear;
-          for = "${toString (3 * probe.tickSeconds)}s";
+          for = "${toString (3 * probe.tickSeconds + probe.timeoutSeconds)}s";
           summary = "Nobody can tell whether `${name}` is still met: its check `${objectiveName}` keeps failing or has stopped reporting.";
           runbook = "Repair the check, or what it needs in order to run. Its errors are in: journalctl -u ${probe.unit}. Running the command above records a new result.";
           target = "";
@@ -188,9 +188,27 @@ let
       lib.mapAttrsToList (objectiveName: objective: {
         "${entry.name}.${objectiveName}" =
           let
-            unit = "kintsugi-probe-${
-              lib.replaceStrings [ "/" "@" ":" "\\" ] [ "-" "-" "-" "-" ] entry.name
-            }-${objectiveName}";
+            readable =
+              lib.replaceStrings
+                [ "/" "@" ":" "\\" "." ]
+                [
+                  "-"
+                  "-"
+                  "-"
+                  "-"
+                  "-"
+                ]
+                "${entry.name}-${objectiveName}";
+            unit = "kintsugi-probe-${builtins.substring 0 100 readable}-${
+              builtins.substring 0 32 (
+                builtins.hashString "sha256" (
+                  builtins.toJSON [
+                    entry.name
+                    objectiveName
+                  ]
+                )
+              )
+            }";
             labels = "need=${builtins.toJSON entry.name},objective=${builtins.toJSON objectiveName}";
             intervalSeconds = lib.max 1 (durationSeconds objective.interval);
             tickSeconds = lib.min intervalSeconds 3600;
@@ -198,7 +216,7 @@ let
             lastRun = "kintsugi_probe_last_run_seconds{${labels}}";
           in
           {
-            inherit unit tickSeconds;
+            inherit unit tickSeconds timeoutSeconds;
             reading = "kintsugi_probe_reading{${labels}}";
             unclear = "kintsugi_probe_success{${labels}} == 0 or time() - ${lastRun} > ${
               toString (intervalSeconds + 3 * tickSeconds + timeoutSeconds)
