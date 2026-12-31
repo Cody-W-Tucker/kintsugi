@@ -36,7 +36,13 @@ let
                 else if (w.probe.executable or false) then
                   toString w.probe
                 else
-                  throw "kintsugi.workarounds.${name}.probe has no meta.mainProgram, so kin workarounds --test cannot tell which program to run; set meta.mainProgram on the probe package, or use pkgs.writeShellScript for a single-file probe."
+                  let
+                    attempt = builtins.tryEval (lib.getExe w.probe);
+                  in
+                  if attempt.success then
+                    attempt.value
+                  else
+                    throw "kintsugi.workarounds.${name}.probe has no meta.mainProgram, so kin workarounds --test cannot tell which program to run; set meta.mainProgram on the probe package, or use pkgs.writeShellScript for a single-file probe."
               );
             };
       }
