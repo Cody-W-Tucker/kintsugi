@@ -27,10 +27,20 @@ let
     default = "";
     description = "How the agent should work on this problem: where to look first, and what it must never do.";
   };
+  notifyOnly = mkOption {
+    type = types.bool;
+    default = false;
+    description = "Whether to only tell the person, without starting an agent. The message is sent once and closes when the problem is gone.";
+  };
 
   objective = types.submodule {
     options = {
-      inherit for summary runbook;
+      inherit
+        for
+        summary
+        runbook
+        notifyOnly
+        ;
       type = mkOption {
         type = types.enum [
           "availability"
@@ -78,7 +88,12 @@ let
 
   alert = types.submodule {
     options = {
-      inherit for summary runbook;
+      inherit
+        for
+        summary
+        runbook
+        notifyOnly
+        ;
       expr = mkOption {
         type = types.str;
         description = "PromQL expression that returns a series while the problem exists.";

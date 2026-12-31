@@ -1,6 +1,6 @@
 # Repair
 
-A firing alert becomes a message to an agent, in that problem's own session.
+A firing alert becomes a message to an agent in that problem's own session, or, when alert-only, one message to the person and no agent.
 Each session carries one problem's tries, reminders, and recovery, from first firing to fixed.
 
 ```mermaid
@@ -20,7 +20,8 @@ flowchart TB
   g2["GAP: no record of each repair's cause, fix, and whether it held"]:::gap
 
   prom -->|"hands firing problems to"| checker
-  checker -->|"hands the longest-firing problem, one per machine, to"| queue
+  checker -->|"hands the longest-firing non-alert-only problem, one per machine, to"| queue
+  checker -->|"tells the person once, starting no agent, for alert-only problems"| board
   queue -->|"runs the agent on"| agent
   agent -->|"posts its summary to"| summary
   agent -->|"asks through"| board
@@ -49,26 +50,27 @@ flowchart TB
 
 ## Alert checker
 
-You get one queued prompt per new problem, with its reading, target, and runbook, instead of raw firing alerts.
+You get one queued prompt per new problem, with its reading, target, and runbook, instead of raw firing alerts. Alert-only problems get no prompt.
 
 - **What goes in:** firing alerts, read live each run, plus recovery queries against recent alert history.
-- **What comes out:** one queued prompt for the longest-firing problem on a machine with no agent working, and a try recorded at handoff, whatever the run's outcome.
+- **What comes out:** one queued prompt for the longest-firing non-alert-only problem on a machine with no agent working, and a try recorded at handoff, whatever the run's outcome.
 - **Who uses it:** the repair session service, which runs the agent.
 - **What it relies on:** labels that pass validation, and a reachable Prometheus.
 - Results with untrusted labels are rejected, counting only how many it dropped.
 - A result without a `host` label is treated as belonging to this machine.
 - Each problem has its own repair session, recorded beside the problem.
 - The checker holds the queue: a problem that cleared while waiting never starts an agent.
-- While an agent has queued work on a machine, the checker hands out no new problem there.
+- While an agent has queued work on a machine, the checker hands out no new problem there; alert-only messages are not held back.
+- An alert-only problem (`notifyOnly`) gets one message to the person, saying no agent is working on it and answers start none, with no reminders and no try recorded; recovery closes it.
 
 ## Probe objectives
 
-A probe objective alerts like a query objective, so an agent starts only when its recorded reading is off target.
+A probe objective alerts like a query objective, so an agent starts only when its recorded reading is off target, unless the objective is alert-only.
 
 - **What goes in:** each probe, as the Kintsugi user; its timer ticks at least hourly and skips until its interval has passed since the last successful run.
 - **What comes out:** one number becomes the reading; nothing means no activity, and no reading reaches Prometheus.
 - Failing, or printing anything but one number, keeps the last reading and is retried at the next tick.
-- If not knowing goes on, an `<objective>-unclear` alert fires, and the checker hands it over like any other.
+- If not knowing goes on, an `<objective>-unclear` alert fires with the objective's alert-only setting, and the checker handles it like any other alert.
 - **Who uses it:** Prometheus, through the node exporter's textfile collector; an agent rechecking its fix runs the same runner, which records the new reading.
 - **What it relies on:** the node exporter enabled, without which evaluation refuses a host declaring a probe objective.
 - [Decisions](../../docs/decisions.md) records why rechecking records, rather than only reporting.

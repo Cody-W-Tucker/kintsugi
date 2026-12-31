@@ -126,7 +126,7 @@ let
         expr = alert.expr;
         for = alert.for;
         summary = alert.summary;
-        runbook = alert.runbook;
+        inherit (alert) runbook notifyOnly;
         target = "";
         type = "";
         query = alert.expr;
@@ -150,7 +150,7 @@ let
           expr = "(${reading}) ${operator} ${targetValueJson}";
           for = objective.for;
           summary = objective.summary;
-          runbook = objective.runbook;
+          inherit (objective) runbook notifyOnly;
           inherit target;
           type = objective.type;
           query = if objective.indicator ? probe then lib.getExe probe.command else objective.indicator.query;
@@ -173,6 +173,7 @@ let
           target = "";
           type = "";
           query = lib.getExe probe.command;
+          inherit (need.objectives.${objectiveName}) notifyOnly;
           annotationsCommon = commonAnnotations;
         }
       ) (builtins.attrNames (probesOf need));
@@ -275,6 +276,7 @@ let
         partOf = annotationsCommon.partOf;
         runbook = escapeTemplate entry.runbook;
         query = escapeTemplate entry.query;
+        notifyOnly = lib.boolToString entry.notifyOnly;
       };
     };
 
@@ -290,6 +292,7 @@ let
   notifications = {
     NO_AGENT = "No agent could do this:";
     ANSWER_GOES_TO_AGENT = "Your answer goes to the agent that worked on this.";
+    NO_AGENT_SENT = "No agent is working on this, and answers here do not start one. This closes by itself once the problem is gone.";
     ONLY_FALLBACK = "4";
     STILL_BROKEN = "Still broken:";
     NEEDS_PERSON = "This keeps coming back after being fixed:";

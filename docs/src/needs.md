@@ -33,7 +33,7 @@ flowchart TB
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
 | Need | Experience plus optional alerts, objectives, locations, components, and a parent need | [nix/needs.nix](../../nix/needs.nix) |
-| Objectives and alerts | Each names a reading, a target or expression, a summary, and a runbook | [nix/needs.nix](../../nix/needs.nix) |
+| Objectives and alerts | Each names a reading, a target or expression, a summary, and a runbook; `notifyOnly` makes it tell the person instead of starting an agent | [nix/needs.nix](../../nix/needs.nix) |
 | Probe indicator | A program run on its interval, printing one number, or nothing, or failing | [nix/needs.nix](../../nix/needs.nix) |
 
 ## Need
@@ -54,9 +54,9 @@ An objective or alert turns the experience into something that can fire, in the 
 
 - **What goes in:** a PromQL reading for a query objective, a program for a probe objective, or a PromQL expression for an alert.
 - **What comes out:** Prometheus rules in one group, labelled with the need each one belongs to.
-- **Who uses it:** Prometheus evaluates them; the repair checker sends firing problems to an agent.
+- **Who uses it:** Prometheus evaluates them; the repair checker sends firing problems to an agent, or tells the person when `notifyOnly` is set.
 - **What it relies on:** Prometheus enabled where needs declare alerts or objectives, plus how long the condition must last.
-- **What you can change:** the target for an objective, and the summary and runbook each carries for the agent.
+- **What you can change:** the target for an objective, the summary and runbook each carries, and `notifyOnly`.
 - An objective's target is a minimum or a maximum the reading must meet.
 - An alert returns a series while a problem exists, and both carry how long the condition must last.
 
@@ -69,7 +69,7 @@ A probe objective runs a program on its interval instead of querying Prometheus,
 - **What it relies on:** the default module, whose timers run the program, and an enabled node exporter carrying its reading.
 - Printing nothing means no activity: there is no reading, and so no alert.
 - Failing, or printing anything but one number, means it could not tell: the last reading is kept.
-- If that goes on, a `<objective>-unclear` alert follows, and evaluation refuses that name for another alert or objective.
-- **What you can change:** the program, the interval, and the target, summary, and runbook, as for any objective.
+- If that goes on, a `<objective>-unclear` alert follows with the objective's `notifyOnly` setting, and evaluation refuses that name for another alert or objective.
+- **What you can change:** the program, the interval, and the target, summary, runbook, and `notifyOnly`, as for any objective.
 - A workaround's probe is a different program with the same field name, reproducing a breakage without the workaround.
 - `kin workarounds --test` runs that other probe, and [Workarounds](workarounds.md) covers it.
