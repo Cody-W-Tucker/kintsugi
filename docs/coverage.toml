@@ -1,0 +1,2 @@
+covers = ["nix/**", "skills/**"]
+except = ["nix/checks/*"]
