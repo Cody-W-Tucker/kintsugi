@@ -157,8 +157,8 @@ let
           annotationsCommon = commonAnnotations;
         }
       ) need.objectives;
-      unclearEntries = lib.mapAttrsToList (
-        objectiveName: _:
+      unclearEntries = builtins.map (
+        objectiveName:
         let
           probe = probes."${name}.${objectiveName}";
         in
@@ -175,12 +175,13 @@ let
           query = lib.getExe probe.command;
           annotationsCommon = commonAnnotations;
         }
-      ) (probesOf need);
+      ) (builtins.attrNames (probesOf need));
     in
     alertEntries ++ objectiveEntries ++ unclearEntries
   ) needEntries;
 
   probeDirectory = "/var/lib/kintsugi/probes";
+  probeScript = builtins.readFile ./escalate/probe.sh;
 
   probes = lib.mergeAttrsList (
     lib.concatMap (
@@ -243,7 +244,7 @@ let
                 TICK_SECONDS = toString tickSeconds;
                 TIMEOUT_SECONDS = toString timeoutSeconds;
               };
-              text = builtins.readFile ./escalate/probe.sh;
+              text = probeScript;
             };
           };
       }) (probesOf entry.need)
@@ -531,7 +532,7 @@ in
           }) probes
         );
         timers = lib.mkMerge (
-          lib.mapAttrsToList (_: probe: {
+          builtins.map (probe: {
             ${probe.unit} = {
               wantedBy = [ "timers.target" ];
               timerConfig = {
@@ -540,7 +541,7 @@ in
                 AccuracySec = "1s";
               };
             };
-          }) probes
+          }) (builtins.attrValues probes)
         );
       };
     })
