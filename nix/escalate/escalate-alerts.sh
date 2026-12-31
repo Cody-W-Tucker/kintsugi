@@ -39,10 +39,9 @@ used_up_agent_tries() {
 }
 
 close_reminder() {
-  local problem=${1%/} session
-  session=$(cat "$(dirname "$problem")/session")
+  local problem=${1%/}
   if [ -s "$problem/told-person" ]; then
-    notify_as "$session" "done" "$(cat "$problem/told-person")" || return 1
+    notify_as "$(cat "$problem.session")" "done" "$(cat "$problem/told-person")" || return 1
   fi
 }
 
@@ -70,14 +69,33 @@ forget_recovered_problems() {
   fi
 }
 
-session_kept_for_a_day_after_last_use() {
-  local host=$1 cutoff
-  mkdir -p "$host"
-  cutoff=$(($(date +%s) - REMIND_SECONDS))
-  if [ ! -s "$host/session" ] || [ -z "$(find "$host" -mindepth 1 \( -type d -o -name session -newermt "@$cutoff" \))" ]; then
-    new_session >"$host/session"
+session_for() {
+  if [ ! -s "$1.session" ]; then
+    new_session >"$1.session"
   fi
-  cat "$host/session"
+  cat "$1.session"
+}
+
+agent_busy_on() {
+  local session prompts
+  for session in "$1"/*.session; do
+    if [ -s "$session" ]; then
+      prompts=("$REPAIR_DIR/$(cat "$session")"/prompt-*)
+      if [ -e "${prompts[0]}" ]; then
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+prune_unused_sessions() {
+  local file
+  while IFS= read -r -d '' file; do
+    if [ ! -d "${file%.session}" ] && older_than_remind "$file"; then
+      rm -f -- "$file"
+    fi
+  done < <(find . -name '*.session' ! -name '*.left-to-person.session' -print0)
 }
 
 prune_old_tries() {
@@ -95,6 +113,7 @@ prune_old_tries() {
 mkdir -p "$ESCALATE_STATE_DIR"
 cd "$ESCALATE_STATE_DIR"
 prune_old_tries
+prune_unused_sessions
 if raw=$(curl -fsS --max-time 30 --retry 5 --retry-delay 60 --retry-all-errors "$PROMETHEUS_API/alerts") &&
   checked=$(jq -c --arg host "$HOST_NAME" "$trusted_labels"'
     [ .data.alerts[] | select(.state == "firing") |
@@ -116,16 +135,12 @@ fi
 
 status=0
 for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
-  previous_session=
-  [ -s "$host/session" ] && previous_session=$(cat "$host/session")
-  session=$(session_kept_for_a_day_after_last_use "$host")
-  waiting=()
-  blocks=()
-
+  mkdir -p "$host"
   while read -r alert; do
     problem=$(directory_for "$(jq -c .labels <<<"$alert")")
+    session=$(session_for "$problem")
     if [ ! -d "$problem" ]; then
-      closing_session=${previous_session:-$session}
+      closing_session=$session
       [ -s "$problem.left-to-person.session" ] && closing_session=$(cat "$problem.left-to-person.session")
       if older_than_remind "$problem.left-to-person" &&
         { [ ! -s "$problem.left-to-person" ] || notify_as "$closing_session" "done" "$(cat "$problem.left-to-person")"; }; then
@@ -165,9 +180,9 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
         if [ "$record" = "$problem.left-to-person" ]; then
           printf '%s\n' "$session" >"$record.session"
         fi
-        touch "$host/session"
+        touch "$problem.session"
       elif [ "$sent" = 0 ] || [ "$sent" = "$ONLY_FALLBACK" ]; then
-        touch "$record" "$host/session"
+        touch "$record" "$problem.session"
       fi
       if [ "$sent" != 0 ] && [ "$sent" != "$ONLY_FALLBACK" ]; then
         status=1
@@ -175,20 +190,14 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
       continue
     fi
 
-    waiting+=("$problem")
-    blocks+=("$block")
-  done < <(jq -c --arg host "$host" '.[] | select(.labels.host == $host)' <<<"$firing")
-
-  if [ "${#waiting[@]}" -gt 0 ]; then
-    message=$(printf '%s\n\n' "${blocks[@]}")
-    if [ -n "$INSTRUCTIONS" ]; then
-      message+=$'\n\n'"$INSTRUCTIONS"
+    if agent_busy_on "$host"; then
+      continue
     fi
-    tell_agent "$session" "$message"
-    touch "$host/session"
-    for problem in "${waiting[@]}"; do
-      touch "$problem/handed-to-agent" "$problem.agent-try-$(date +%s)"
-    done
-  fi
+    if [ -n "$INSTRUCTIONS" ]; then
+      block+=$'\n\n'"$INSTRUCTIONS"
+    fi
+    tell_agent "$session" "$block"
+    touch "$problem.session" "$problem/handed-to-agent" "$problem.agent-try-$(date +%s)"
+  done < <(jq -c --arg host "$host" 'map(select(.labels.host == $host)) | sort_by(.activeAt // "")[]' <<<"$firing")
 done
 exit "$status"

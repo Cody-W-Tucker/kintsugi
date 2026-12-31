@@ -1,7 +1,7 @@
 # Workarounds
 
 A workaround is declared beside the code it changes, with why it breaks and how to undo it.
-From that one entry, builds warn, `kin` lists, probes test, and a nightly agent removes what ran out.
+From that one entry, builds warn, `kin` lists, and probes test; whoever updates the system removes what ran out then.
 
 ```mermaid
 flowchart TB
@@ -10,17 +10,13 @@ flowchart TB
   kin["kin workarounds, against today"]
   probe["Workaround probe, when tested"]
   act["Removal steps, or keep on hosts still needing it"]
-  nightly["Nightly check on the latest remote commit"]
-  session["Agent repair session"]
-  person["Person judges what an agent cannot test"]
+  person["Person updating the system"]
 
   entry -->|"warns once obsolete or past review"| build
   entry -->|"is listed by review date"| kin
   probe -->|"reports still breaking or fixed to"| kin
   kin -->|"gives removal steps for entries to act on"| act
-  nightly -->|"runs the listing with tests, in a fresh clone"| kin
-  act -->|"hands new entries to"| session
-  session -->|"asks before merging when only a person can judge"| person
+  person -->|"follows the removal steps when updating"| act
 ```
 
 ## Parts
@@ -38,7 +34,7 @@ Each entry carries its own removal instructions, so whoever acts on it needs no 
 
 - **What goes in:** the entry, in the same module as the workaround itself.
 - **What comes out:** removal steps naming the files, the breakage, and the need to drive afterwards.
-- **Who uses it:** builds, `kin`, and the nightly agent.
+- **Who uses it:** builds and `kin workarounds`.
 - **What it relies on:** a declared date to review against, set from the flake's last commit.
 - Each entry records its reason, its upstream tracker, and a concrete review date.
 - It also records what breaks without it, the exact undo edit, and optionally the other files changed.
@@ -62,14 +58,13 @@ A workaround's probe tells you whether upstream fixed the breakage, without fail
 - **Who uses it:** `kin workarounds --test` only, never as a flake check.
 - Keeping probes out of flake checks keeps an upstream fix from failing unrelated changes.
 - This probe differs from a probe objective's probe, which is refused at evaluation.
-- [Needs](needs.md) covers that one, and the workaround kind runs on demand and at night.
+- [Needs](needs.md) covers that one; the workaround kind runs only through `kin workarounds --test`.
 
-## Nightly removal
+## Removal when updating
 
-The nightly check hands each new due workaround to one agent, following the [skill](../../skills/kintsugi-workarounds/SKILL.md).
+Nothing checks workarounds on a schedule, so updating the system is what prompts a removal.
 
-- **What goes in:** the remote's latest default-branch commit, fetched into a fresh clone.
-- **What comes out:** the tested listing, minus entries already in a live repair session.
-- **Who uses it:** one agent, one entry at a time.
-- The agent may merge a removal itself only when it tested that the kept need still holds.
-- When only the person can judge, it opens the change and asks first.
+- **What goes in:** the build warnings and `kin workarounds` listing from that update, with removal steps for what ran out.
+- **What comes out:** the workaround removed, or a new review date with what was learned recorded as its reason.
+- **Who uses it:** whoever updates the system, following the [skill](../../skills/kintsugi-workarounds/SKILL.md) when an agent does the removal.
+- [Decisions](../../docs/decisions.md) records why no scheduled check remains.

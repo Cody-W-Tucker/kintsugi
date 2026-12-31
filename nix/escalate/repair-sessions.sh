@@ -1,10 +1,8 @@
 session_referenced() {
-  local host
+  local file
   [ -n "${ESCALATE_STATE_DIR:-}" ] && [ -d "$ESCALATE_STATE_DIR" ] || return 1
-  for host in "$ESCALATE_STATE_DIR"/*/; do
-    [ -d "$host" ] || continue
-    if grep -qxF -- "$(basename -- "$1")" "$host/session" 2>/dev/null &&
-      [ -n "$(find "$host" -mindepth 1 -type d -print -quit)" ]; then
+  for file in "$ESCALATE_STATE_DIR"/*/*.session; do
+    if [ -d "${file%.session}" ] && grep -qxF -- "$(basename -- "$1")" "$file"; then
       return 0
     fi
   done
