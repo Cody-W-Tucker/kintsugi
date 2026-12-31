@@ -8,7 +8,6 @@
       url = "github:Cody-W-Tucker/kiwari";
       inputs = {
         nixpkgs.follows = "nixpkgs";
-        kintsugi.follows = "";
       };
     };
   };
@@ -75,6 +74,11 @@
               touch $out
             '';
             formatting = formatter.check self;
+            docs = pkgs.runCommandLocal "docs" { } ''
+              cd ${self}
+              ${inputs.kiwari.packages.${system}.kiwari}/bin/kiwari docs check
+              touch $out
+            '';
             coverage = coverageCheck { inherit pkgs; };
             workarounds = workaroundsCheck { inherit pkgs; };
             workarounds-nightly = workaroundsNightlyCheck { inherit pkgs; };

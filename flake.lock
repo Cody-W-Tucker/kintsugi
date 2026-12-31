@@ -94,7 +94,6 @@
     "kiwari": {
       "inputs": {
         "iets": "iets",
-        "kintsugi": [],
         "llm-agents": "llm-agents",
         "nib": "nib",
         "nixperf": "nixperf",
@@ -103,11 +102,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798680541,
-        "narHash": "sha256-7DqZCt6Iu6Wiw7ExYo2Q7lYvngCdlowST1RtKacyhXg=",
+        "lastModified": 1798737431,
+        "narHash": "sha256-aThjI77LhASAAlatRzwMni1qmnaI3AXMPk3CV1I3NFQ=",
         "owner": "Cody-W-Tucker",
         "repo": "kiwari",
-        "rev": "4efd814103bfbb4d26984c832c62dff04f968463",
+        "rev": "0f53e53e59d8b1e2b770b3ffdf60ab7003968cad",
         "type": "github"
       },
       "original": {

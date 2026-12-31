@@ -1,0 +1,18 @@
+[book]
+title = "Kintsugi manual"
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[preprocessor.source-links]
+command = "bash source-links.sh"
+branch = "main"
+
+[output.html]
+site-url = "/kintsugi/"
+git-repository-url = "https://github.com/Cody-W-Tucker/kintsugi"
+edit-url-template = "https://github.com/Cody-W-Tucker/kintsugi/edit/main/docs/{path}"
+additional-js = ["mermaid-init.js"]
+additional-css = ["diagrams.css"]
