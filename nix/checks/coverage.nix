@@ -9,11 +9,9 @@ let
       {
         _file = "/nix/store/11111111111111111111111111111111-source/modules/upstream.nix";
         services.timesyncd.enable = true;
-        systemd.services = lib.mkMerge [
-          {
-            upstream-unit.script = "true";
-          }
-        ];
+        systemd.services = lib.mkIf true {
+          upstream-unit.script = "true";
+        };
       }
       {
         _file = "/nix/store/11111111111111111111111111111111-source/systemd-nix.nix";
