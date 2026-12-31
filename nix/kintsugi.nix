@@ -67,10 +67,15 @@ let
   invalidNeedNames = lib.filter (
     name: builtins.match "[A-Za-z0-9:_.@/\\\\-]{0,255}" name == null
   ) needNames;
+  probesOf = need: lib.filterAttrs (_: objective: objective.indicator ? probe) need.objectives;
+  unclearName = name: "${name}-unclear";
   duplicateWithinNeed = lib.concatMap (
     entry:
     let
-      names = lib.attrNames entry.need.alerts ++ lib.attrNames entry.need.objectives;
+      names =
+        lib.attrNames entry.need.alerts
+        ++ lib.attrNames entry.need.objectives
+        ++ map unclearName (lib.attrNames (probesOf entry.need));
       duplicates = lib.unique (
         builtins.filter (name: builtins.length (lib.filter (other: other == name) names) > 1) names
       );
@@ -133,6 +138,8 @@ let
           isMin = objective.target ? min;
           targetValue = if isMin then objective.target.min else objective.target.max;
           targetValueJson = builtins.toJSON targetValue;
+          probe = probes."${name}.${objectiveName}";
+          reading = if objective.indicator ? probe then probe.reading else objective.indicator.query;
           operator = if isMin then "<" else ">";
           target = "${if isMin then "at least" else "at most"} ${targetValueJson}";
         in
@@ -140,28 +147,89 @@ let
           needName = name;
           name = objectiveName;
           kind = "objective";
-          expr = "(${objective.indicator.query}) ${operator} ${targetValueJson}";
+          expr = "(${reading}) ${operator} ${targetValueJson}";
           for = objective.for;
           summary = objective.summary;
           runbook = objective.runbook;
           inherit target;
           type = objective.type;
-          query = objective.indicator.query;
+          query = if objective.indicator ? probe then lib.getExe probe.command else objective.indicator.query;
           annotationsCommon = commonAnnotations;
         }
-      ) (lib.filterAttrs (_: objective: objective.indicator ? query) need.objectives);
+      ) need.objectives;
+      unclearEntries = lib.mapAttrsToList (
+        objectiveName: _:
+        let
+          probe = probes."${name}.${objectiveName}";
+        in
+        {
+          needName = name;
+          name = unclearName objectiveName;
+          kind = "alert";
+          expr = probe.unclear;
+          for = "${toString (3 * probe.tickSeconds)}s";
+          summary = "Nobody can tell whether `${name}` is still met: its check `${objectiveName}` keeps failing or has stopped reporting.";
+          runbook = "Repair the check, or what it needs in order to run. Its errors are in: journalctl -u ${probe.unit}. Running the command above records a new result.";
+          target = "";
+          type = "";
+          query = lib.getExe probe.command;
+          annotationsCommon = commonAnnotations;
+        }
+      ) (probesOf need);
     in
-    alertEntries ++ objectiveEntries
+    alertEntries ++ objectiveEntries ++ unclearEntries
   ) needEntries;
 
-  probeObjectives = lib.concatMap (
-    entry:
-    builtins.map (objectiveName: "${entry.name}.${objectiveName}") (
-      builtins.filter (k: entry.need.objectives.${k}.indicator ? probe) (
-        builtins.attrNames entry.need.objectives
-      )
-    )
-  ) needEntries;
+  probeDirectory = "/var/lib/kintsugi/probes";
+
+  probes = lib.mergeAttrsList (
+    lib.concatMap (
+      entry:
+      lib.mapAttrsToList (objectiveName: objective: {
+        "${entry.name}.${objectiveName}" =
+          let
+            unit = "kintsugi-probe-${
+              lib.replaceStrings [ "/" "@" ":" "\\" ] [ "-" "-" "-" "-" ] entry.name
+            }-${objectiveName}";
+            labels = "need=${builtins.toJSON entry.name},objective=${builtins.toJSON objectiveName}";
+            intervalSeconds = lib.max 1 (durationSeconds objective.interval);
+            tickSeconds = lib.min intervalSeconds 3600;
+            timeoutSeconds = lib.min intervalSeconds 14400;
+            lastRun = "kintsugi_probe_last_run_seconds{${labels}}";
+          in
+          {
+            inherit unit tickSeconds;
+            reading = "kintsugi_probe_reading{${labels}}";
+            unclear = "kintsugi_probe_success{${labels}} == 0 or time() - ${lastRun} > ${
+              toString (intervalSeconds + 3 * tickSeconds + timeoutSeconds)
+            } or absent(${lastRun})";
+            command = pkgs.writeShellApplication {
+              name = unit;
+              inherit excludeShellChecks;
+              runtimeInputs = [
+                pkgs.coreutils
+                pkgs.gnused
+              ];
+              runtimeEnv = {
+                PROBE_DIR = probeDirectory;
+                UNIT = unit;
+                LABELS = labels;
+                PROBE = lib.getExe objective.indicator.probe;
+                TARGET =
+                  if objective.target ? min then
+                    "at least ${builtins.toJSON objective.target.min}"
+                  else
+                    "at most ${builtins.toJSON objective.target.max}";
+                INTERVAL_SECONDS = toString intervalSeconds;
+                TICK_SECONDS = toString tickSeconds;
+                TIMEOUT_SECONDS = toString timeoutSeconds;
+              };
+              text = builtins.readFile ./escalate/probe.sh;
+            };
+          };
+      }) (probesOf entry.need)
+    ) needEntries
+  );
 
   invalidNames = lib.filter (
     entry: builtins.match "[a-z0-9][a-z0-9-]*" entry.name == null
@@ -375,8 +443,8 @@ in
     {
       assertions = [
         {
-          assertion = probeObjectives == [ ];
-          message = "Kintsugi cannot run probe objectives yet (running probes is a later change): ${lib.concatStringsSep ", " probeObjectives}. Use `indicator.query` instead.";
+          assertion = !(cfg.enable && probes != { }) || config.services.prometheus.exporters.node.enable;
+          message = "Kintsugi publishes probe readings through the Prometheus node exporter, which is not enabled on this host. Enable `services.prometheus.exporters.node.enable`: ${lib.concatStringsSep ", " (lib.attrNames probes)}.";
         }
         {
           assertion = invalidNames == [ ];
@@ -415,6 +483,48 @@ in
       services.kintsugi.package = escalate;
       services.prometheus.rules = lib.optional (cfg.enable && watchedEntries != [ ]) rulesJson;
     }
+
+    (lib.mkIf (cfg.enable && probes != { }) {
+      services.prometheus.exporters.node.extraFlags = [
+        "--collector.textfile.directory=${probeDirectory}"
+      ];
+
+      systemd = {
+        services = lib.mkMerge (
+          lib.mapAttrsToList (name: probe: {
+            ${probe.unit} = {
+              description = "Check the Kintsugi objective ${name}";
+              after = [ "network-online.target" ];
+              wants = [ "network-online.target" ];
+              restartIfChanged = false;
+              path = servicePath;
+              serviceConfig = {
+                Type = "oneshot";
+                User = cfg.user;
+                StateDirectory = [
+                  "kintsugi"
+                  "kintsugi/probes"
+                ];
+                ExecStart = "${lib.getExe probe.command} --if-due";
+                TimeoutStartSec = "infinity";
+              };
+            };
+          }) probes
+        );
+        timers = lib.mkMerge (
+          lib.mapAttrsToList (_: probe: {
+            ${probe.unit} = {
+              wantedBy = [ "timers.target" ];
+              timerConfig = {
+                OnActiveSec = "${toString (lib.min probe.tickSeconds 120)}s";
+                OnUnitInactiveSec = "${toString probe.tickSeconds}s";
+                AccuracySec = "1s";
+              };
+            };
+          }) probes
+        );
+      };
+    })
 
     (lib.mkIf cfg.enable {
       systemd = {

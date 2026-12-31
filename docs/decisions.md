@@ -29,3 +29,9 @@ Nothing checks workarounds on a schedule. Updating the system is what makes one 
 Each problem has its own repair session, and a machine's next problem is handed out only when no agent is working on that machine. Earlier, one session per machine received every open problem, which gave an agent too much to hold and mixed unrelated faults into one conversation.
 
 The checker holds the queue rather than the session runner, because it reads what is firing right now each time. A problem whose shared cause an earlier agent fixed has stopped firing by its turn, so no agent starts for it. The longest-firing problem goes first. Answers from the person skip the queue, so a session waiting for one never holds up the machine and an answer never waits for another repair. Problems reported directly with `escalate` skip it too, since nothing fires that could be read again later.
+
+## Probes are run by timers, and rechecking records
+
+A timer runs each probe and writes its reading for the Prometheus node exporter, so probe objectives alert, queue and recover exactly like query objectives, and an agent starts only once a reading is off target. A probe that fails keeps its last reading, because not knowing is neither met nor recovered, and raises its own `<objective>-unclear` alert if it goes on. A probe that prints nothing drops the reading, so a quiet service does not look broken.
+
+The command an agent is given to check its work is the one the timer runs, and it records what it finds. Otherwise a probe that runs every 30 days would keep its alert firing for a month after the fix.
