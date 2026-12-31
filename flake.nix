@@ -24,6 +24,8 @@
       ];
       loadWorkarounds =
         if builtins.pathExists ./workarounds.nix then import ./workarounds.nix else _: { };
+      kin = import ./nix/kin;
+      coverageCheck = import ./nix/checks/coverage.nix;
       needs = if builtins.pathExists ./needs.nix then import ./needs.nix else { };
       perSystem = lib.genAttrs supportedSystems (
         system:
@@ -64,6 +66,7 @@
           packages = {
             turn-check = inputs.kiwari.packages.${system}.turn-check;
             skills = inputs.kiwari.packages.${system}.kiwari;
+            kin = kin { inherit pkgs; };
           };
 
           checks = {
@@ -73,6 +76,7 @@
               touch $out
             '';
             formatting = formatter.check self;
+            coverage = coverageCheck { inherit pkgs; };
           }
           // inputs.kiwari.lib.workaroundChecks {
             inherit pkgs needs;
