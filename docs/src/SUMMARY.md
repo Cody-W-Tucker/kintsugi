@@ -1,3 +1,7 @@
 # Summary
 
-[Introduction](index.md)
+- [Introduction](index.md)
+- [Needs](needs.md)
+- [Coverage](coverage.md)
+- [Repair](repair.md)
+- [Workarounds](workarounds.md)
