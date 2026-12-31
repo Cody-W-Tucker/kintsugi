@@ -1,8 +1,10 @@
+# Needs
+
 A need is declared beside the service that serves it, so the reason travels with the code.
 One required sentence, the experience, ties the rest together: alerts and objectives are how that sentence gets watched.
 
 ```mermaid
-flowchart LR
+flowchart TB
   person["Person"]
   need["Need: experience is required"]
   alerts["Alerts"]

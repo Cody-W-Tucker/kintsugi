@@ -12,36 +12,32 @@ Workarounds record temporary fixes beside the code they change, keep a need met,
 ## How it fits together
 
 ```mermaid
-flowchart LR
-  person["Person declares beside the code"]
-  needs["Needs: experience, alerts, objectives"]
-  coverage["Coverage: what runs, and why"]
-  prometheus["Prometheus evaluates the rules"]
-  checker["Alert checker reads firing alerts"]
-  agent["Agent works in a repair session"]
-  board["Message board carries questions and summaries"]
-  workarounds["Workarounds: temporary fixes with a review date"]
-  nightly["Nightly check runs kin workarounds --test"]
-  kin["kin lists workarounds against today"]
-  system["Configuration or running system"]
+flowchart TB
+person["You"]
+needs["Needs<br/>what you rely on"]
+workarounds["Workarounds<br/>temporary fixes with a review date"]
+coverage["Coverage<br/>what runs, and why"]
+prometheus["Prometheus"]
+checker["Alert checker"]
+nightly["Nightly workaround check"]
+agent["Agent in a repair session"]
+board["Message board"]
+system["Configuration or<br/>running system"]
 
-  person -->|"declares beside the code"| needs
-  needs -->|"is read by evaluation"| coverage
-  needs -->|"becomes rules, except probe objectives, that"| prometheus
-  prometheus -->|"fires alerts to"| checker
-  prometheus -->|"does not answer, so the checker hands a monitoring problem to"| agent
-  checker -->|"hands each problem to"| agent
-  agent -->|"asks and posts summaries through"| board
-  board -->|"shows questions to"| person
-  person -->|"answers on"| board
-  board -->|"carries the answer back into the same repair session with"| agent
-  agent -->|"changes"| system
-  person -->|"declares beside the changed code"| workarounds
-  workarounds -->|"keeps a need met"| needs
-  nightly -->|"runs probes and lists entries due in a fresh clone through"| kin
-  kin -->|"lists due workarounds from"| workarounds
-  nightly -->|"hands new entries to"| agent
-  coverage -->|"shows unexplained components to"| person
+person -->|"declares"| needs
+person -->|"declares"| workarounds
+workarounds -->|"keep a need met"| needs
+needs -->|"explain components to"| coverage
+coverage -->|"shows what is unexplained to"| person
+needs -->|"become rules, except probe objectives, in"| prometheus
+prometheus -->|"fires alerts, or does not answer"| checker
+checker -->|"hands problems to"| agent
+workarounds -->|"are listed and tested by"| nightly
+nightly -->|"hands over what ran out"| agent
+agent -->|"repairs"| system
+agent -->|"asks and reports on"| board
+board <-->|"questions and answers"| person
+board -->|"returns the answer to the same session"| agent
 ```
 
 Probe objectives are the exception in that map.

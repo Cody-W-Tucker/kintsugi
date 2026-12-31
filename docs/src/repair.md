@@ -1,8 +1,10 @@
+# Repair
+
 A firing alert becomes a message to an agent, in a session that waits for the person's answer.
 The same session carries tries, reminders, and recovery, so a problem keeps one thread from first firing to fixed.
 
 ```mermaid
-flowchart LR
+flowchart TB
   prom["Prometheus firing alerts"]
   checker["Alert checker, on a timer"]
   queue["Repair session queue per host"]
@@ -22,7 +24,7 @@ flowchart LR
   queue -->|"runs the agent on"| agent
   agent -->|"posts its summary to"| summary
   agent -->|"asks through"| board
-  board -->|"carries the answer to"| person
+  board -->|"carries the question to"| person
   person -->|"answers back into"| queue
   checker -->|"checks steady reporting and recent alerts for"| recovery
   recovery -->|"closes the reminder task, leaving any left-to-person task open, through"| board
@@ -79,8 +81,7 @@ An agent that needs a decision asks through the board and ends its turn, rather 
 - Tries are counted within one remind interval, and older try records are pruned.
 - A problem handed to the agent that is still firing gets a still-broken reminder once per remind interval, while it lasts.
 - A question already waiting stops further asks and reminders about that problem.
-- When a problem comes back after recovering and its earlier tries are used up, the interval from the earlier ask has already been running.
-- That interval is not restarted by the return, so the person is asked under "keeps coming back" instead of the agent getting fresh tries.
+- A problem that comes back after using up its tries within one remind interval goes straight to the person.
 
 ## Recovery and monitoring down
 

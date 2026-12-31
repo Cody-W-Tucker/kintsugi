@@ -1,8 +1,10 @@
+# Coverage
+
 Coverage compares what evaluation says a host runs with the needs declared for it.
 The judgment is plain: every running component should have a reason, and every reason should still run somewhere.
 
 ```mermaid
-flowchart LR
+flowchart TB
   person["Person reads the report"]
   flake["Flake evaluation per host and user"]
   components["Components the source enables or names"]

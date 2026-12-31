@@ -1,8 +1,10 @@
+# Workarounds
+
 A workaround is declared beside the code it changes, with why it breaks and how to undo it.
 From that one entry, builds warn, `kin` lists, probes test, and a nightly agent removes what ran out.
 
 ```mermaid
-flowchart LR
+flowchart TB
   entry["Workaround entry beside the code"]
   build["Build warnings at the declared date"]
   kin["kin workarounds, against today"]
