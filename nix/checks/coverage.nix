@@ -126,9 +126,9 @@ assert lib.assertMsg (
 assert lib.assertMsg
   (servedOf "web" == [ "services.nginx" ] && servedOf "remote-shell" == [ "services.openssh" ])
   "a need covers the components declared at its locations and below them: ${builtins.toJSON result.needs}";
-assert lib.assertMsg
-  (watchedOf "remote-shell" && watchedOf "watched-shell" && !(watchedOf "web"))
-  "watched counts only a need's own objectives or alerts: ${builtins.toJSON result.needs}";
+assert lib.assertMsg (
+  watchedOf "remote-shell" && watchedOf "watched-shell" && !(watchedOf "web")
+) "watched counts only a need's own objectives or alerts: ${builtins.toJSON result.needs}";
 pkgs.runCommandLocal "kin-coverage" { nativeBuildInputs = [ pkgs.jq ]; } ''
   jq -rs --arg top "" -f ${../kin/needs-tree.jq} ${./needs-tree.json} >tree
   diff -u ${./needs-tree.txt} tree
