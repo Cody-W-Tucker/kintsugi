@@ -4,10 +4,10 @@ NixOS installs the software a configuration declares.
 Kintsugi covers what that cannot say: what a person relies on each service for, and how anyone would know it stopped.
 
 A need states the experience in the person's terms.
-Alerts and query objectives turn part of that experience into Prometheus rules.
-When a rule fires, Kintsugi hands the problem to an agent and brings the person's answer back to the same repair session.
+Alerts and query objectives turn part of that experience into rules Prometheus evaluates.
+When a rule fires, the checker hands the problem to an agent, and the person's answer returns to the same repair session.
 Coverage reports compare what a host runs with the needs that explain it.
-Workarounds record temporary fixes beside the code they change, then get them noticed and removed.
+Workarounds record temporary fixes beside the code they change, keep a need met, and get noticed and removed.
 
 ## How it fits together
 
@@ -16,24 +16,31 @@ flowchart LR
   person["Person declares beside the code"]
   needs["Needs: experience, alerts, objectives"]
   coverage["Coverage: what runs, and why"]
-  rules["Prometheus rules from alerts and query objectives"]
+  prometheus["Prometheus evaluates the rules"]
   checker["Alert checker reads firing alerts"]
   agent["Agent works in a repair session"]
   board["Message board carries questions and summaries"]
   workarounds["Workarounds: temporary fixes with a review date"]
-  nightly["Nightly check hands due workarounds to an agent"]
+  nightly["Nightly check runs kin workarounds --test"]
+  kin["kin lists workarounds against today"]
+  system["Configuration or running system"]
 
-  person -->|"writes a need"| needs
+  person -->|"declares beside the code"| needs
   needs -->|"is read by evaluation"| coverage
-  needs -->|"becomes rules, except probe objectives"| rules
-  rules -->|"fires"| checker
+  needs -->|"becomes rules, except probe objectives, that"| prometheus
+  prometheus -->|"fires alerts to"| checker
+  prometheus -->|"does not answer, so the checker hands a monitoring problem to"| agent
   checker -->|"hands each problem to"| agent
   agent -->|"asks and posts summaries through"| board
   board -->|"shows questions to"| person
+  person -->|"answers on"| board
+  board -->|"carries the answer back into the same repair session with"| agent
+  agent -->|"changes"| system
   person -->|"declares beside the changed code"| workarounds
-  workarounds -->|"is listed by kin against today"| coverage
-  workarounds -->|"runs probes and reports what is due"| nightly
-  nightly -->|"adds new entries to"| agent
+  workarounds -->|"keeps a need met"| needs
+  nightly -->|"runs probes and lists entries due in a fresh clone through"| kin
+  kin -->|"lists due workarounds from"| workarounds
+  nightly -->|"hands new entries to"| agent
   coverage -->|"shows unexplained components to"| person
 ```
 

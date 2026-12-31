@@ -15,11 +15,11 @@ flowchart LR
   refused["Evaluation refuses the declaration"]
 
   person -->|"declares"| need
-  need --> alerts
-  need --> query
-  need --> probe
-  need --> served
-  need --> partof
+  need -->|"declares"| alerts
+  need -->|"declares"| query
+  need -->|"declares"| probe
+  need -->|"explains itself by"| served
+  need -->|"nests under"| partof
   alerts -->|"become rules"| rules
   query -->|"become rules"| rules
   probe -->|"are refused by"| refused
@@ -37,35 +37,33 @@ flowchart LR
 
 ## Need
 
-The experience is the only required field, so a need can start as one sentence.
-`partOf` nests a need under a larger one.
-`at` names files, directories, or labels whose declarations serve it.
-`servedBy` names components from somewhere `at` does not cover, by option path.
+The experience is the only required field, so a need can start as one sentence beside the code it explains.
 
 - **What goes in:** the declaration, in NixOS or in a Home Manager user's configuration.
 - **What comes out:** one entry per need, carrying its experience to everything that reads needs.
 - **Who uses it:** the default module, which builds rules; `kin`, which builds coverage reports; and workarounds, which can keep a need.
 - **What you can change:** every field, beside the code that serves the need.
+- `partOf` nests a need under a larger one.
+- `at` names files, directories, or labels whose declarations serve it.
+- `servedBy` names components from somewhere `at` does not cover, by option path.
 
 ## Objectives and alerts
 
-An objective says what must stay true, with a type naming the question it answers.
-Its target is a minimum or a maximum the reading must meet.
-An alert is an early warning that returns a series while a problem exists.
-Both carry how long the condition must last, a summary, and a runbook for the agent.
+An objective or alert turns the experience into something that can fire, in the person's terms.
 
 - **What goes in:** a PromQL reading for a query objective, or a PromQL expression for an alert.
 - **What comes out:** Prometheus rules in one group, labelled with the need each one belongs to.
 - **Who uses it:** Prometheus evaluates them; the repair checker sends firing problems to an agent.
-- **What it relies on:** Prometheus enabled where needs declare alerts or objectives.
+- **What it relies on:** Prometheus enabled where needs declare alerts or objectives, plus how long the condition must last.
+- **What you can change:** the target for an objective, and the summary and runbook each carries for the agent.
+- An objective's target is a minimum or a maximum the reading must meet.
+- An alert returns a series while a problem exists, and both carry how long the condition must last.
 
 ## Probe indicator
 
-A probe objective is declared but not run.
-Evaluation fails while any need has one, in NixOS or in Home Manager alike.
-Until a runner exists, use a query objective instead.
-[Repair](repair.md) draws the missing runner as a gap.
+A probe objective is declared but not run, so evaluation fails until a runner exists and you use a query objective instead.
 
-A workaround's probe is a different program with the same field name.
-It reproduces a breakage without the workaround, and `kin workarounds --test` runs it.
-[Workarounds](workarounds.md) covers that one.
+- **What it relies on:** nothing runs a probe objective yet, in NixOS or in Home Manager alike.
+- [Repair](repair.md) draws the missing runner as a gap.
+- A workaround's probe is a different program with the same field name, reproducing a breakage without the workaround.
+- `kin workarounds --test` runs that other probe, and [Workarounds](workarounds.md) covers it.
