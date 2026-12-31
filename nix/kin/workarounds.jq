@@ -1,5 +1,5 @@
 (add // [])
-| map(.fixed = (.probe != null and (.probe.program | IN($fixed[]))) | .gone = (.obsolete or .fixed))
+| map(.fixed = (.probe != null and ([.name, .host, .probe.attr, .probe.program] | IN($fixed[]))) | .gone = (.obsolete or .fixed))
 | group_by(.name)
 | map({
     name: .[0].name,
@@ -18,8 +18,11 @@
       if (.gone | length) > 0 and (.needed | length) == 0 then
         ([.gone[] | if .fixed then .messages.fixed else .messages.obsolete end] | unique | map("  " + .))[]
       elif (.gone | length) > 0 then
-        "  Workaround `\(.name)` is no longer needed on \([.gone[].host] | unique | join(", ")), but still is on \(.needed | join(", ")). Keep its code while any host needs it."
-          + (if (.due | length) > 0 then " " + ([.due[].messages.due] | unique | join(" ")) else "" end)
+        (
+          "  Workaround `\(.name)` is no longer needed on \([.gone[].host] | unique | join(", ")), but still is on \(.needed | join(", ")). Keep its code while any host needs it."
+            + (if (.due | length) > 0 then " " + ([.due[].messages.due] | unique | join(" ")) else "" end),
+          ([.gone[] | if .fixed then .messages.fixed else .messages.obsolete end] | unique | map("  " + .))[]
+        )
       elif (.due | length) > 0 then
         ([.due[].messages.due] | unique | map("  " + .))[]
       else empty

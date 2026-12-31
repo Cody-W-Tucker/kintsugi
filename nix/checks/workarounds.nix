@@ -82,9 +82,14 @@ assert
     "1900-02-29"
   ]);
 assert lib.assertMsg
-  (map (w: w.name) (builtins.filter (w: w.probe != null) listed) == [ "pending" ])
-  "kin workarounds found the probes of ${
-    toString (map (w: w.name) (builtins.filter (w: w.probe != null) listed))
-  }";
-assert builtins.stringLength (builtins.toJSON listed) > 0;
+  (
+    let
+      probes = builtins.filter (w: w.probe != null) listed;
+    in
+    (map (w: w.name) probes) == [ "pending" ]
+    && (builtins.head probes).probe.program == toString (reproduce 0)
+    && (builtins.head probes).probe.attr
+    == "\"config\".\"kintsugi\".\"workarounds\".\"pending\".\"probe\""
+  )
+  "kin workarounds listed ${builtins.toJSON listed}";
 pkgs.runCommandLocal "kintsugi-workarounds" { } "touch $out"

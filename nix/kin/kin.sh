@@ -245,11 +245,11 @@ workarounds() {
       else
         case $status in
           0) ;;
-          1) fixed=$(jq -c --arg program "$program" '. + [$program]' <<<"$fixed") ;;
+          1) fixed=$(jq -c --arg name "$name" --arg host "$host" --arg attr "$attribute" --arg program "$program" '. + [[$name, $host, $attr, $program]]' <<<"$fixed") ;;
           *) unclear+="  $name: its test failed with status $status before it could tell"$'\n' ;;
         esac
       fi
-    done < <(jq -rs 'add // [] | map(select(.probe != null)) | unique_by([.name, .probe.program])[] | [.name, .host, .probe.attr, .probe.program] | @tsv' "$all")
+    done < <(jq -rs 'add // [] | map(select(.probe != null)) | unique_by([.name, .host, .probe.attr, .probe.program])[] | [.name, .host, .probe.attr, .probe.program] | @tsv' "$all")
   fi
   if [ -s "$all" ]; then
     heading "$(jq -rs --arg today "$(date +%F)" --argjson fixed "$fixed" --argjson tested "$tested" -f "$KIN_WORKAROUNDS_LIST" "$all")"
