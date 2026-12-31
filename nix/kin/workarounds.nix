@@ -31,7 +31,12 @@ let
                 ]
               );
               program = builtins.unsafeDiscardStringContext (
-                if w.probe ? meta.mainProgram then lib.getExe w.probe else toString w.probe
+                if w.probe ? meta.mainProgram then
+                  lib.getExe w.probe
+                else if (w.probe.executable or false) then
+                  toString w.probe
+                else
+                  throw "kintsugi.workarounds.${name}.probe has no meta.mainProgram, so kin workarounds --test cannot tell which program to run; set meta.mainProgram on the probe package, or use pkgs.writeShellScript for a single-file probe."
               );
             };
       }

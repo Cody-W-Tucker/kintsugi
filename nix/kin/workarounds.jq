@@ -9,23 +9,26 @@
     needed: ([.[] | select(.gone | not) | .host] | unique),
     gone: [.[] | select(.gone)],
     due: [.[] | select(.reviewBy <= $today)],
-    entry: .[0]
+    hasProbe: any(.[]; .probe != null)
   })
 | sort_by(.reviewBy, .name) as $all
 | [
     $all[]
-    | if (.gone | length) > 0 and (.needed | length) == 0 then
-        "  " + (.gone[0] | if .fixed then .messages.fixed else .messages.obsolete end)
+    | (
+      if (.gone | length) > 0 and (.needed | length) == 0 then
+        ([.gone[] | if .fixed then .messages.fixed else .messages.obsolete end] | unique | map("  " + .))[]
       elif (.gone | length) > 0 then
         "  Workaround `\(.name)` is no longer needed on \([.gone[].host] | unique | join(", ")), but still is on \(.needed | join(", ")). Keep its code while any host needs it."
-          + (if (.due | length) > 0 then " " + .due[0].messages.due else "" end)
-      elif (.due | length) > 0 then "  " + .due[0].messages.due
+          + (if (.due | length) > 0 then " " + ([.due[].messages.due] | unique | join(" ")) else "" end)
+      elif (.due | length) > 0 then
+        ([.due[].messages.due] | unique | map("  " + .))[]
       else empty
       end
+    )
   ] as $act
 | "\($all | length) workarounds, soonest review first:",
   ($all[]
     | "  \(.reviewBy) \(.name) (\(.hosts | join(", "))), "
       + (if (.keeps | length) == 0 then "names no need" else "keeps \(.keeps | join(", "))" end)
-      + (if .entry.probe == null then "" elif $tested then ", tested" else ", has a test" end)),
+      + (if .hasProbe then (if $tested then ", tested" else ", has a test" end) else "" end)),
   (if ($act | length) == 0 then "", "None is past its review date or known to be unneeded." else "", "Act on these:", $act[] end)

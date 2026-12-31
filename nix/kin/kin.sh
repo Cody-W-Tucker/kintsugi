@@ -204,7 +204,8 @@ tree() {
 
 probe_status() {
   local host=$1 attribute=$2 program=$3 home status=0
-  nix build --option warn-dirty false --no-link "$root#nixosConfigurations.\"$host\".$attribute" >&2 || return 125
+  probe_build_failed=0
+  nix build --option warn-dirty false --no-link "$root#nixosConfigurations.\"$host\".$attribute" >&2 || { probe_build_failed=1; return 1; }
   home=$(mktemp -d)
   (cd "$home" && HOME=$home timeout 600 "$program" >&2) || status=$?
   rm -rf "$home"
@@ -237,13 +238,17 @@ workarounds() {
   if [ "$tested" = true ]; then
     while IFS=$'\t' read -r name host attribute program; do
       status=0
+      probe_build_failed=0
       probe_status "$host" "$attribute" "$program" </dev/null 2>"$err" || status=$?
-      case $status in
-        0) ;;
-        1) fixed=$(jq -c --arg program "$program" '. + [$program]' <<<"$fixed") ;;
-        125) unclear+="  $name: its test does not build: $(reason "$err")"$'\n' ;;
-        *) unclear+="  $name: its test failed with status $status before it could tell"$'\n' ;;
-      esac
+      if [ "$probe_build_failed" = 1 ]; then
+        unclear+="  $name: its test does not build: $(reason "$err")"$'\n'
+      else
+        case $status in
+          0) ;;
+          1) fixed=$(jq -c --arg program "$program" '. + [$program]' <<<"$fixed") ;;
+          *) unclear+="  $name: its test failed with status $status before it could tell"$'\n' ;;
+        esac
+      fi
     done < <(jq -rs 'add // [] | map(select(.probe != null)) | unique_by([.name, .probe.program])[] | [.name, .host, .probe.attr, .probe.program] | @tsv' "$all")
   fi
   if [ -s "$all" ]; then
