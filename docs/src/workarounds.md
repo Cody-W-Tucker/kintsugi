@@ -57,7 +57,7 @@ A workaround's probe tells you whether upstream fixed the breakage, without fail
 - Anything else, or a probe that will not build, means the test could not tell.
 - **Who uses it:** `kin workarounds --test` only, never as a flake check.
 - Keeping probes out of flake checks keeps an upstream fix from failing unrelated changes.
-- This probe differs from a probe objective's probe, which is refused at evaluation.
+- This probe differs from a probe objective's probe, which runs on a timer and feeds Prometheus.
 - [Needs](needs.md) covers that one; the workaround kind runs only through `kin workarounds --test`.
 
 ## Removal when updating
