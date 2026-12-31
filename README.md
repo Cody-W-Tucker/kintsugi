@@ -75,6 +75,8 @@ services.kintsugi = {
 
 `notify.command` implements the same `ask`, `done`, `asked` and `post` verbs as a message board; the option description has the full contract. `services.prometheus.enable` must be on where needs declare alerts or objectives, and `services.kintsugi.package` exposes the `escalate <need> <summary> <runbook>` command for direct reports.
 
+`services.kintsugi.workarounds.enable` adds a nightly check that runs `kin workarounds --test --json` on the latest commit of the remote's default branch in `workarounds.configuration` (default `agent.directory`), and gives an agent the entries that are past their review date, no longer needed, or whose test could not tell. `workarounds.instructions` says when the agent may merge a removal itself.
+
 Recovery depends on Prometheus scraping `node_load1` with a `host` label about every minute from the machine; without that series, a recovered problem is never cleared. Alert and objective results should carry a `host` label; a result without one is treated as belonging to this machine.
 
 ## Status

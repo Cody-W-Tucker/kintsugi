@@ -25,6 +25,7 @@
       kin = import ./nix/kin;
       coverageCheck = import ./nix/checks/coverage.nix;
       workaroundsCheck = import ./nix/checks/workarounds.nix;
+      workaroundsNightlyCheck = import ./nix/checks/workarounds-nightly.nix;
       perSystem = lib.genAttrs supportedSystems (
         system:
         let
@@ -76,6 +77,7 @@
             formatting = formatter.check self;
             coverage = coverageCheck { inherit pkgs; };
             workarounds = workaroundsCheck { inherit pkgs; };
+            workarounds-nightly = workaroundsNightlyCheck { inherit pkgs; };
           };
 
           devShells.default = pkgs.mkShellNoCC {

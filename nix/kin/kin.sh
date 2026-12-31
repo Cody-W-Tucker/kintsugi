@@ -2,7 +2,7 @@ usage() {
   cat <<'EOF'
 Usage: kin coverage [--changed]
        kin needs [NAME]
-       kin workarounds [--test]
+       kin workarounds [--test [--json]]
 
 Compare what runs on each machine with what people rely on it for.
 
@@ -27,9 +27,12 @@ shows one need and its parts.
 `workarounds` lists every host's kintsugi.workarounds entries by review date,
 measured against today, with the need each one keeps, and gives the removal
 steps for each one that is past its review date or no longer needed. `--test`
-also builds and runs each workaround's probe, which can take minutes.
+also builds and runs each workaround's probe, which can take minutes. `--json`
+prints only the entries to act on (past their review date, no longer needed,
+or whose test could not tell), for a script, and exits 1 when any host's
+entries could not be read.
 
-These are reports: they always exit 0.
+The others are reports: they always exit 0.
 EOF
 }
 
@@ -67,7 +70,7 @@ case $command in
     esac
     ;;
   workarounds)
-    [ "$#" -le 2 ] || refuse
+    [ "$#" -le 2 ] || [ "${*:2}" = "--test --json" ] || refuse
     case $argument in
       -h | --help)
         usage
@@ -215,51 +218,72 @@ probe_status() {
   return "$status"
 }
 
+unreadable() {
+  if [ "$json" = true ]; then
+    echo "$1" >&2
+    return 1
+  fi
+  echo "$1"
+}
+
 workarounds() {
-  local tested=$1 list host out all err name attribute program status fixed='[]' unclear=""
+  local tested=$1 json=$2 list host out all err name attribute program status text fixed='[]' unclear='[]'
   if [ ! -f flake.nix ]; then
-    echo "No NixOS hosts, so no workarounds to show."
-    return 0
+    unreadable "No NixOS hosts, so no workarounds to show."
+    return
   fi
   if ! list=$(flake_hosts "$root"); then
-    echo "The flake does not evaluate, so its workarounds are unknown. nix eval .#nixosConfigurations shows why."
-    return 0
+    unreadable "The flake does not evaluate, so its workarounds are unknown. nix eval .#nixosConfigurations shows why."
+    return
   fi
   if [ -z "$list" ]; then
-    echo "No NixOS hosts, so no workarounds to show."
-    return 0
+    unreadable "No NixOS hosts, so no workarounds to show."
+    return
   fi
   all=$(mktemp)
   err=$(mktemp)
   while IFS= read -r host; do
     if ! out=$(host_workarounds "$root" "$host" 2>"$err"); then
-      heading "The workarounds of $host could not be read, though it may still build: $(reason "$err")"
+      text="The workarounds of $host could not be read, though it may still build: $(reason "$err")"
+      if [ "$json" = true ]; then
+        echo "$text" >&2
+        rm -f "$all" "$err"
+        return 1
+      fi
+      heading "$text"
       continue
     fi
     jq --arg host "$host" 'map(. + {host: $host})' <<<"$out" >>"$all"
   done <<<"$list"
   if [ "$tested" = true ]; then
-    while IFS=$'\t' read -r name host attribute program; do
+    while IFS=$'\t' read -r name scope host attribute program; do
       status=0
       probe_build_failed=0
       probe_status "$host" "$attribute" "$program" </dev/null 2>"$err" || status=$?
+      text=""
       if [ "$probe_build_failed" = 1 ]; then
-        unclear+="  $name: its test does not build: $(reason "$err")"$'\n'
+        text="$name: its test does not build: $(reason "$err")"
       else
         case $status in
           0) ;;
           1) fixed=$(jq -c --arg name "$name" --arg host "$host" --arg attr "$attribute" --arg program "$program" '. + [[$name, $host, $attr, $program]]' <<<"$fixed") ;;
-          *) unclear+="  $name: its test failed with status $status before it could tell"$'\n' ;;
+          *) text="$name: its test failed with status $status before it could tell" ;;
         esac
       fi
-    done < <(jq -rs 'add // [] | map(select(.probe != null)) | unique_by([.name, .host, .probe.attr, .probe.program])[] | [.name, .host, .probe.attr, .probe.program] | @tsv' "$all")
+      if [ -n "$text" ]; then
+        unclear=$(jq -c --arg name "$name" --arg scope "$scope" --arg text "$text" '. + [{$name, $scope, $text}]' <<<"$unclear")
+      fi
+    done < <(jq -rs 'add // [] | map(select(.probe != null)) | unique_by([.name, .scope, .host, .probe.attr, .probe.program])[] | [.name, .scope, .host, .probe.attr, .probe.program] | @tsv' "$all")
   fi
-  if [ -s "$all" ]; then
-    heading "$(jq -rs --arg today "$(date +%F)" --argjson fixed "$fixed" --argjson tested "$tested" -f "$KIN_WORKAROUNDS_LIST" "$all")"
+  out=$(jq -rs --arg today "$(date +%F)" --argjson fixed "$fixed" --argjson tested "$tested" --argjson unclear "$unclear" --argjson json "$json" -f "$KIN_WORKAROUNDS_LIST" "$all") || return 1
+  if [ "$json" = true ]; then
+    printf '%s\n' "$out"
+  elif [ -s "$all" ]; then
+    heading "$out"
   fi
-  if [ -n "$unclear" ]; then
+  if [ "$json" = false ] && [ "$unclear" != "[]" ]; then
     heading "Tests that could not tell whether the workaround is still needed. Fix the test: exit 0 means it still breaks, 1 means it no longer does."
-    printf '%s' "$unclear"
+    jq -r '.[] | "  " + .text' <<<"$unclear"
   fi
   rm -f "$all" "$err"
 }
@@ -370,10 +394,12 @@ changed() {
 case $command in
   needs) tree "$argument" ;;
   workarounds)
-    if [ "$argument" = --test ]; then
-      workarounds true
+    if [ "${3-}" = --json ]; then
+      workarounds true true || exit 1
+    elif [ "$argument" = --test ]; then
+      workarounds true false
     else
-      workarounds false
+      workarounds false false
     fi
     ;;
   coverage)
