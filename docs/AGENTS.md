@@ -16,6 +16,12 @@ The book is public. Use general examples such as a photo library or a backup, an
 Use need, component, coverage, objective, alert, probe, workaround and repair session as `nix/needs.nix`, `nix/workarounds.nix` and `docs/decisions.md` do.
 A workaround's probe and an objective's probe are different programs; say which one you mean.
 
+## Layout
+
+Start each page with its title as a level-one heading.
+Draw maps with `flowchart TB`: the page is one narrow column, and a wide map shrinks until its labels cannot be read.
+Keep at most four boxes side by side.
+
 ## Where to verify claims
 
 - Check needs against `nix/needs.nix` and `nix/kintsugi.nix`, which turns them into Prometheus rules.
