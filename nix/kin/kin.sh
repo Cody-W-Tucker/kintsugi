@@ -182,7 +182,7 @@ changed() {
   local base_hosts_cache base_list base_ok unread
   [ -f flake.nix ] || return 0
   base=$(upstream_base) || return 0
-  [ -n "$(git diff "$base" --name-only -- '*.nix' flake.lock)" ] || return 0
+  [ -n "$(git diff "$base" --name-only -- '*.nix' flake.lock)" ] || [ -n "$(git ls-files --others --exclude-standard -- '*.nix' flake.lock)" ] || return 0
 
   if ! list=$(flake_hosts "$root"); then
     heading "Could not compare components with the base, so nothing is listed: the current flake does not evaluate. nix eval .#nixosConfigurations shows why."

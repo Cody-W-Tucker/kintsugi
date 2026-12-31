@@ -9,7 +9,11 @@ let
       {
         _file = "/nix/store/11111111111111111111111111111111-source/modules/upstream.nix";
         services.timesyncd.enable = true;
-        systemd.services.upstream-unit.script = "true";
+        systemd.services = lib.mkMerge [
+          {
+            upstream-unit.script = "true";
+          }
+        ];
       }
       {
         _file = "/nix/store/11111111111111111111111111111111-source/systemd-nix.nix";
@@ -91,6 +95,14 @@ assert lib.assertMsg (
   ]
 ) "components no need explains: ${builtins.toJSON result.uncovered}";
 assert lib.assertMsg (result.components == 8) "components counted: ${toString result.components}";
+assert lib.assertMsg (
+  result.missing == [
+    {
+      need = "remote-shell";
+      component = "services.gone";
+    }
+  ]
+) "servedBy naming an untracked component is missing: ${builtins.toJSON result.missing}";
 assert lib.assertMsg
   (servedOf "web" == [ "services.nginx" ] && servedOf "remote-shell" == [ "services.openssh" ])
   "a need covers the components declared at its locations and below them: ${builtins.toJSON result.needs}";

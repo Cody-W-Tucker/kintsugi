@@ -69,9 +69,9 @@ let
     path: option:
     let
       foreign = toKeySet (
-        lib.concatMap (d: if lib.isAttrs d.value then lib.attrNames d.value else [ ]) (
-          builtins.filter (d: !ours (toString d.file)) (definitions option)
-        )
+        lib.concatMap (
+          d: lib.concatMap (v: if lib.isAttrs v then lib.attrNames v else [ ]) (unwrap d.value)
+        ) (builtins.filter (d: !ours (toString d.file)) (definitions option))
       );
       own = builtins.filter (d: lib.isAttrs d.value) (values option);
     in
