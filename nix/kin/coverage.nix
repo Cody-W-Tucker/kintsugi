@@ -151,6 +151,7 @@ let
       partOf = need.partOf or null;
       at = need.at or [ ];
       servedBy = map (s: if path == "" then s else "${path}.${s}") need.servedBy;
+      watched = (need.objectives or { }) != { } || (need.alerts or { }) != { };
     }) needs;
 
   covers = prefix: at: at == prefix || lib.hasPrefix "${lib.removeSuffix "/" prefix}/" at;
@@ -175,7 +176,24 @@ let
   servedSet = toKeySet served;
   parentNames = lib.unique (lib.concatMap (n: if n.partOf == null then [ ] else [ n.partOf ]) needs);
   parentSet = toKeySet parentNames;
-  dangling = n: builtins.filter (s: !(nameSet ? ${s})) n.servedBy;
+  tracked =
+    name:
+    let
+      own = lib.removePrefix "home-manager.users." name;
+      path =
+        if own == name then name else lib.concatStringsSep "." (builtins.tail (lib.splitString "." own));
+    in
+    lib.any (kind: lib.hasPrefix "${kind}." path) [
+      "services"
+      "programs"
+      "virtualisation"
+      "systemd"
+      "systemd-nix"
+      "environment.systemPackages"
+      "home.packages"
+    ];
+  exists = name: attempt (lib.hasAttrByPath (lib.splitString "." name) config) false;
+  dangling = n: builtins.filter (s: !(nameSet ? ${s}) && (tracked s || !(exists s))) n.servedBy;
   empty = builtins.filter (
     n: (servedBy n) == [ ] && !(parentSet ? ${n.name}) && dangling n == [ ]
   ) needs;
@@ -184,7 +202,12 @@ in
   components = builtins.length components;
   inherit names;
   needs = map (n: {
-    inherit (n) name experience partOf;
+    inherit (n)
+      name
+      experience
+      partOf
+      watched
+      ;
     components = builtins.filter (c: nameSet ? ${c}) (servedBy n);
   }) needs;
   uncovered = builtins.filter (c: !(servedSet ? ${c.component})) components;

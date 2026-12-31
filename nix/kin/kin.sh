@@ -11,7 +11,8 @@ it when it says why it is there, in a kintsugi.needs entry. Every NixOS host
 of the flake and its Home Manager users are read from evaluation.
 
 `coverage` lists each host's uncovered components, which no need explains, and
-the needs with a missing component, which the host no longer has.
+the needs with a missing component, which the host no longer has, and the
+unwatched needs, which have no objective or alert of their own.
 
 `coverage --changed` compares every host with the merge base of the upstream
 branch, when .nix files or flake.lock changed since it: it lists the uncovered
@@ -96,6 +97,10 @@ missing_components() {
   jq -r '.missing[] | "\(.need)\t\(.component)"'
 }
 
+unwatched_needs() {
+  jq -r '.needs[] | select(.watched | not) | "\(.name)\t\(.experience)"'
+}
+
 all_components() {
   jq -r '.names[]?'
 }
@@ -114,7 +119,7 @@ reason() {
 }
 
 coverage() {
-  local list host result count err
+  local list host result count err unwatched
   if [ ! -f flake.nix ]; then
     heading "No NixOS hosts, so no components to show."
     return 0
@@ -139,6 +144,11 @@ coverage() {
     if [ "$(jq '.missing | length' <<<"$result")" -gt 0 ]; then
       heading "$host: needs with a missing component. Name what serves each one now, or delete the need:"
       missing_components <<<"$result" | awk -F '\t' '{ printf "  `%s` names %s\n", $1, $2 }'
+    fi
+    unwatched=$(unwatched_needs <<<"$result")
+    if [ -n "$unwatched" ]; then
+      heading "$host: $(jq '.needs | length' <<<"$result") needs, $(wc -l <<<"$unwatched") unwatched, with no objective or alert of their own:"
+      awk -F '\t' '{ printf "  %s: %s\n", $1, $2 }' <<<"$unwatched"
     fi
   done <<<"$list"
   rm -f "$err"

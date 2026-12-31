@@ -61,7 +61,23 @@ let
           servedBy = [
             "services.openssh"
             "services.gone"
+            "users.users.root"
+            "users.users.gone"
           ];
+          objectives.reachable = {
+            type = "availability";
+            summary = "The host stops answering ssh.";
+            indicator.query = "up{job=\"ssh\"}";
+            target.min = 1;
+          };
+        };
+        kintsugi.needs.watched-shell = {
+          experience = "An operator is warned before the disks fill.";
+          servedBy = [ "services.openssh" ];
+          alerts.full-disk = {
+            summary = "A disk is filling.";
+            expr = "true";
+          };
         };
       }
       {
@@ -74,12 +90,14 @@ let
         kintsugi.needs.web = {
           experience = "A browser reaches the site by name.";
           at = [ "nixos@web" ];
+          partOf = "remote-shell";
         };
       }
     ];
   };
   result = import ../kin/coverage.nix source host;
   servedOf = name: (lib.findFirst (n: n.name == name) { components = null; } result.needs).components;
+  watchedOf = name: (lib.findFirst (n: n.name == name) { watched = null; } result.needs).watched;
   uncovered = map (c: c.component) result.uncovered;
 in
 assert lib.assertMsg (
@@ -99,11 +117,18 @@ assert lib.assertMsg (
       need = "remote-shell";
       component = "services.gone";
     }
+    {
+      need = "remote-shell";
+      component = "users.users.gone";
+    }
   ]
 ) "servedBy naming an untracked component is missing: ${builtins.toJSON result.missing}";
 assert lib.assertMsg
   (servedOf "web" == [ "services.nginx" ] && servedOf "remote-shell" == [ "services.openssh" ])
   "a need covers the components declared at its locations and below them: ${builtins.toJSON result.needs}";
+assert lib.assertMsg (
+  watchedOf "remote-shell" && watchedOf "watched-shell" && !(watchedOf "web")
+) "watched counts only a need's own objectives or alerts: ${builtins.toJSON result.needs}";
 pkgs.runCommandLocal "kin-coverage" { nativeBuildInputs = [ pkgs.jq ]; } ''
   jq -rs --arg top "" -f ${../kin/needs-tree.jq} ${./needs-tree.json} >tree
   diff -u ${./needs-tree.txt} tree
