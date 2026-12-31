@@ -2,6 +2,7 @@ usage() {
   cat <<'EOF'
 Usage: kin coverage [--changed]
        kin needs [NAME]
+       kin workarounds [--test]
 
 Compare what runs on each machine with what people rely on it for.
 
@@ -22,6 +23,11 @@ Only the person knows why a component is there, so ask them about each one.
 `needs` prints every host's needs as a tree: each need with its experience,
 the components that serve it on each host, and its parts beneath it. NAME
 shows one need and its parts.
+
+`workarounds` lists every host's kintsugi.workarounds entries by review date,
+measured against today, with the need each one keeps, and gives the removal
+steps for each one that is past its review date or no longer needed. `--test`
+also builds and runs each workaround's probe, which can take minutes.
 
 These are reports: they always exit 0.
 EOF
@@ -60,6 +66,17 @@ case $command in
       -*) refuse ;;
     esac
     ;;
+  workarounds)
+    [ "$#" -le 2 ] || refuse
+    case $argument in
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --test) ;;
+      *) [ "$#" -eq 1 ] || refuse ;;
+    esac
+    ;;
   *) refuse ;;
 esac
 
@@ -87,6 +104,10 @@ host_components() {
   [ -n "$src" ] || return 1
   nix eval --option warn-dirty false --json "$ref#nixosConfigurations.\"$host\"" \
     --apply "($(cat "$KIN_COVERAGE_NIX")) \"$src\""
+}
+
+host_workarounds() {
+  nix eval --option warn-dirty false --json "$1#nixosConfigurations.\"$2\"" --apply "$(cat "$KIN_WORKAROUNDS_NIX")"
 }
 
 uncovered_components() {
@@ -179,6 +200,60 @@ tree() {
   done <<<"$list"
   jq -rs --arg top "$top" -f "$KIN_NEEDS_TREE" "$tmp"
   rm -f "$tmp" "$err"
+}
+
+probe_status() {
+  local host=$1 attribute=$2 program=$3 home status=0
+  nix build --option warn-dirty false --no-link "$root#nixosConfigurations.\"$host\".$attribute" >&2 || return 125
+  home=$(mktemp -d)
+  (cd "$home" && HOME=$home timeout 600 "$program" >&2) || status=$?
+  rm -rf "$home"
+  return "$status"
+}
+
+workarounds() {
+  local tested=$1 list host out all err name attribute program status fixed='[]' unclear=""
+  if [ ! -f flake.nix ]; then
+    echo "No NixOS hosts, so no workarounds to show."
+    return 0
+  fi
+  if ! list=$(flake_hosts "$root"); then
+    echo "The flake does not evaluate, so its workarounds are unknown. nix eval .#nixosConfigurations shows why."
+    return 0
+  fi
+  if [ -z "$list" ]; then
+    echo "No NixOS hosts, so no workarounds to show."
+    return 0
+  fi
+  all=$(mktemp)
+  err=$(mktemp)
+  while IFS= read -r host; do
+    if ! out=$(host_workarounds "$root" "$host" 2>"$err"); then
+      heading "The workarounds of $host could not be read, though it may still build: $(reason "$err")"
+      continue
+    fi
+    jq --arg host "$host" 'map(. + {host: $host})' <<<"$out" >>"$all"
+  done <<<"$list"
+  if [ "$tested" = true ]; then
+    while IFS=$'\t' read -r name host attribute program; do
+      status=0
+      probe_status "$host" "$attribute" "$program" </dev/null 2>"$err" || status=$?
+      case $status in
+        0) ;;
+        1) fixed=$(jq -c --arg program "$program" '. + [$program]' <<<"$fixed") ;;
+        125) unclear+="  $name: its test does not build: $(reason "$err")"$'\n' ;;
+        *) unclear+="  $name: its test failed with status $status before it could tell"$'\n' ;;
+      esac
+    done < <(jq -rs 'add // [] | map(select(.probe != null)) | unique_by([.name, .probe.program])[] | [.name, .host, .probe.attr, .probe.program] | @tsv' "$all")
+  fi
+  if [ -s "$all" ]; then
+    heading "$(jq -rs --arg today "$(date +%F)" --argjson fixed "$fixed" --argjson tested "$tested" -f "$KIN_WORKAROUNDS_LIST" "$all")"
+  fi
+  if [ -n "$unclear" ]; then
+    heading "Tests that could not tell whether the workaround is still needed. Fix the test: exit 0 means it still breaks, 1 means it no longer does."
+    printf '%s' "$unclear"
+  fi
+  rm -f "$all" "$err"
 }
 
 upstream_base() {
@@ -286,6 +361,13 @@ changed() {
 
 case $command in
   needs) tree "$argument" ;;
+  workarounds)
+    if [ "$argument" = --test ]; then
+      workarounds true
+    else
+      workarounds false
+    fi
+    ;;
   coverage)
     if [ "$argument" = --changed ]; then
       changed
