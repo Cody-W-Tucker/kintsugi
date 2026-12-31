@@ -54,6 +54,10 @@ Only `experience` is required, so a need can start as one sentence. [nix/needs.n
 
 `nix run .#kin -- coverage` compares what runs on each NixOS host with the needs that explain it, and lists each host's uncovered components — the things no need explains — any need naming a component the host no longer has, and the unwatched needs, which have no objective or alert of their own, shown with the experience each describes. `coverage --changed` lists only what this change adds or breaks since the merge base; it does not list unwatched needs. `needs` prints every host's needs as a tree, with the components serving each one. These are reports and always exit 0; `kin --help` gives the details.
 
+## Workarounds
+
+Import `nixosModules.workarounds`, or `homeManagerModules.workarounds` in Home Manager, set `kintsugi.today` to the flake's `self.lastModifiedDate` (again inside each Home Manager user's configuration, where the NixOS setting does not reach), and declare each temporary workaround as a `kintsugi.workarounds.<name>` entry beside the code it changes. Builds warn once an entry is obsolete or past its `reviewBy` date, with the steps to remove it. `nix run .#kin -- workarounds` lists every host's entries by review date against today's date, with removal steps for each that is due or no longer needed; `--test` also runs each entry's probe. [nix/workarounds.nix](nix/workarounds.nix) describes every field, and [docs/decisions.md](docs/decisions.md) gives why builds and `kin` use different dates.
+
 ## Repair
 
 Import `nixosModules.default` to import the needs module and add `services.kintsugi`. It generates Prometheus rules from every alert and query objective, watches the firing alerts, starts an agent with the need's experience, reading, query and runbook, and brings the person's answer back to the same session.

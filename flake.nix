@@ -22,11 +22,9 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      loadWorkarounds =
-        if builtins.pathExists ./workarounds.nix then import ./workarounds.nix else _: { };
       kin = import ./nix/kin;
       coverageCheck = import ./nix/checks/coverage.nix;
-      needs = if builtins.pathExists ./needs.nix then import ./needs.nix else { };
+      workaroundsCheck = import ./nix/checks/workarounds.nix;
       perSystem = lib.genAttrs supportedSystems (
         system:
         let
@@ -77,11 +75,7 @@
             '';
             formatting = formatter.check self;
             coverage = coverageCheck { inherit pkgs; };
-          }
-          // inputs.kiwari.lib.workaroundChecks {
-            inherit pkgs needs;
-            today = self.lastModifiedDate;
-            workarounds = loadWorkarounds { inherit pkgs; };
+            workarounds = workaroundsCheck { inherit pkgs; };
           };
 
           devShells.default = pkgs.mkShellNoCC {
@@ -111,6 +105,8 @@
       formatter = output "formatter";
       nixosModules.default = ./nix/kintsugi.nix;
       nixosModules.needs = ./nix/needs.nix;
+      nixosModules.workarounds = ./nix/workarounds.nix;
       homeManagerModules.needs = ./nix/needs.nix;
+      homeManagerModules.workarounds = ./nix/workarounds.nix;
     };
 }

@@ -15,3 +15,9 @@ A problem is identified by its need plus its alert or objective name, through th
 ## Components and coverage, not roots
 
 What runs on a host because someone outside the project uses it is a component, the software catalog word, and a component no need explains is uncovered. Kiwari called these roots, which said nothing to a reader. `need` stays because the industry's "critical user journey" is longer and less clear, and `servedBy` and `partOf` stay so existing declarations keep working. Comparing hosts with needs lives here, where needs are defined; finding code nothing calls stays in Kiwari, because it is about code rather than what someone relies on.
+
+## Workarounds live here, whole
+
+A workaround runs out because time passed or upstream moved, not because of a change under review, and then someone has to act. That is what Kintsugi does, so declaring, noticing and removing workarounds are all here. They came from Kiwari, which offered them to any flake; every real entry was in a NixOS or Home Manager configuration, so only those are supported.
+
+Probes run from `kin workarounds --test` and never as a flake check, because a fix upstream should start a removal rather than fail the checks of an unrelated change. Builds warn by the date of the last commit, so one commit always warns the same way, while `kin workarounds` uses today's date, so a quiet repository cannot hide an overdue one.
