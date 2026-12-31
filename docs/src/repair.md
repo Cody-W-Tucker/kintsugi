@@ -1,26 +1,25 @@
 # Repair
 
-A firing alert becomes a message to an agent, in a session that waits for the person's answer.
-The same session carries tries, reminders, and recovery, so a problem keeps one thread from first firing to fixed.
+A firing alert becomes a message to an agent, in that problem's own session.
+Each session carries one problem's tries, reminders, and recovery, from first firing to fixed.
 
 ```mermaid
 flowchart TB
   prom["Prometheus firing alerts"]
   checker["Alert checker, on a timer"]
-  queue["Repair session queue per host"]
+  queue["Repair sessions, one problem each"]
   agent["Agent command"]
   board["Message board via notify program"]
   person["Person answers or dismisses"]
   summary["Summary posted to repairs channel"]
   escalate["escalate, for direct reports"]
-  nightly["Nightly workaround check"]
   recovery["Recovery: alert gone, host reporting steadily"]
   probeObj["Probe objective declared in a need"]
   g1["GAP: probe objectives are refused, not run"]:::gap
   g2["GAP: no record of each repair's cause, fix, and whether it held"]:::gap
 
   prom -->|"hands firing problems to"| checker
-  checker -->|"queues one prompt per session for"| queue
+  checker -->|"hands the longest-firing problem, one per machine, to"| queue
   queue -->|"runs the agent on"| agent
   agent -->|"posts its summary to"| summary
   agent -->|"asks through"| board
@@ -29,7 +28,6 @@ flowchart TB
   checker -->|"checks steady reporting and recent alerts for"| recovery
   recovery -->|"closes the reminder task, leaving any left-to-person task open, through"| board
   escalate -->|"opens a quiet task and queues a prompt in a new session"| queue
-  nightly -->|"queues prompts for new due entries in a new session"| queue
   probeObj -.-> g1
   g1 -.-> checker
   summary -.-> g2
@@ -50,25 +48,28 @@ flowchart TB
 
 You get one queued prompt per new problem, with its reading, target, and runbook, instead of raw firing alerts.
 
-- **What goes in:** firing alerts, plus recovery queries against recent alert history.
-- **What comes out:** one queued prompt per new problem, and a try recorded at handoff, whatever the run's outcome.
+- **What goes in:** firing alerts, read live each run, plus recovery queries against recent alert history.
+- **What comes out:** one queued prompt for the longest-firing problem on a machine with no agent working, and a try recorded at handoff, whatever the run's outcome.
 - **Who uses it:** the repair session service, which runs the agent.
 - **What it relies on:** labels that pass validation, and a reachable Prometheus.
 - Results with untrusted labels are rejected, counting only how many it dropped.
 - A result without a `host` label is treated as belonging to this machine.
-- Problems group by host into that host's current repair session.
+- Each problem has its own repair session, recorded beside the problem.
+- The checker holds the queue: a problem that cleared while waiting never starts an agent.
+- While an agent has queued work on a machine, the checker hands out no new problem there.
 
 ## Repair sessions and the agent
 
 The agent works in the session that took the problem, and your answer comes back into that same session.
 
-- **What goes in:** queued prompts, and answers collected from closed board tasks.
+- **What goes in:** queued prompts, and answers collected from closed board tasks, which skip the queue.
 - **What comes out:** agent runs, and a summary of every run posted to the repairs channel.
 - **Who uses it:** the agent and the person, in the same session.
 - **What it relies on:** an agent command, and a notify program for the board.
 - A run that exits with an error also opens a task for the person under a separate session.
 - Answers to that task start no agent, so it cannot send the problem back in circles.
-- Sessions are kept while referenced, recent, or holding an open question.
+- A session is kept while its problem still points to it, it was used recently, or a question is open.
+- Answers from the person run immediately, so a waiting session never holds up its machine.
 
 ## Asking the person
 
@@ -101,6 +102,7 @@ Other software can report a problem without Prometheus, in a fresh session of it
 - **What goes in:** a need, a summary, and a runbook, through the `escalate` command.
 - **What comes out:** a quiet board task and a queued prompt, without a reading.
 - **What it relies on:** the need being declared, and the agent closing the task when it judges the problem fixed.
+- Direct reports skip the checker's queue, so a busy machine does not hold them back.
 
 ## Gaps
 

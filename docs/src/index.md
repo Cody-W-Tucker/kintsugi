@@ -5,7 +5,7 @@ Kintsugi covers what that cannot say: what a person relies on each service for, 
 
 A need states the experience in the person's terms.
 Alerts and query objectives turn part of that experience into rules Prometheus evaluates.
-When a rule fires, the checker hands the problem to an agent, and the person's answer returns to the same repair session.
+When a rule fires, the checker hands one problem per machine at a time to an agent, and the person's answer returns to that problem's repair session.
 Coverage reports compare what a host runs with the needs that explain it.
 Workarounds record temporary fixes beside the code they change, keep a need met, and get noticed and removed.
 
@@ -19,7 +19,6 @@ workarounds["Workarounds<br/>temporary fixes with a review date"]
 coverage["Coverage<br/>what runs, and why"]
 prometheus["Prometheus"]
 checker["Alert checker"]
-nightly["Nightly workaround check"]
 agent["Agent in a repair session"]
 board["Message board"]
 system["Configuration or<br/>running system"]
@@ -31,9 +30,8 @@ needs -->|"explain components to"| coverage
 coverage -->|"shows what is unexplained to"| person
 needs -->|"become rules, except probe objectives, in"| prometheus
 prometheus -->|"fires alerts, or does not answer"| checker
-checker -->|"hands problems to"| agent
-workarounds -->|"are listed and tested by"| nightly
-nightly -->|"hands over what ran out"| agent
+checker -->|"hands the longest-firing problem, one per machine, to"| agent
+workarounds -->|"warn at build time that they should be removed"| system
 agent -->|"repairs"| system
 agent -->|"asks and reports on"| board
 board <-->|"questions and answers"| person
