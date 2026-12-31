@@ -160,7 +160,6 @@ let
       where = sites w (locations.${name} or [ ]);
     in
     {
-      files = where;
       messages = messages config.kintsugi.needs name w where;
     }
   ) config.kintsugi.workarounds;
@@ -173,7 +172,7 @@ in
       type = lib.types.raw;
       internal = true;
       readOnly = true;
-      description = "For each workaround, the files it touches and what to say once it is obsolete, due or fixed upstream, for `kin workarounds`.";
+      description = "For each workaround, what to say once it is obsolete, due or fixed upstream, for `kin workarounds`.";
     };
   };
 
