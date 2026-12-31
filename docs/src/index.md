@@ -6,6 +6,7 @@ Kintsugi covers what that cannot say: what a person relies on each service for, 
 A need states the experience in the person's terms.
 Alerts and objectives turn part of that experience into rules Prometheus evaluates.
 When a rule fires, the checker hands one problem per machine at a time to an agent, and the person's answer returns to that problem's repair session.
+An alert-only rule instead sends the person one message and starts no agent.
 Coverage reports compare what a host runs with the needs that explain it.
 Workarounds record temporary fixes beside the code they change, keep a need met, and get noticed and removed.
 
