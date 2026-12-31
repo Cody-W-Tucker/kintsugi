@@ -32,7 +32,7 @@
 | if $json then
     [
       $all[]
-      | .act += [.name as $name | $unclear[] | select(.name == $name) | .text]
+      | .act += ([.name as $name | .scope as $scope | $unclear[] | select(.name == $name and .scope == $scope) | .text] | unique)
       | select(.act != [])
       | {name, scope, hosts, act}
     ]

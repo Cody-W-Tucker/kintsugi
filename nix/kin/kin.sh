@@ -255,7 +255,7 @@ workarounds() {
     jq --arg host "$host" 'map(. + {host: $host})' <<<"$out" >>"$all"
   done <<<"$list"
   if [ "$tested" = true ]; then
-    while IFS=$'\t' read -r name host attribute program; do
+    while IFS=$'\t' read -r name scope host attribute program; do
       status=0
       probe_build_failed=0
       probe_status "$host" "$attribute" "$program" </dev/null 2>"$err" || status=$?
@@ -270,9 +270,9 @@ workarounds() {
         esac
       fi
       if [ -n "$text" ]; then
-        unclear=$(jq -c --arg name "$name" --arg text "$text" '. + [{$name, $text}]' <<<"$unclear")
+        unclear=$(jq -c --arg name "$name" --arg scope "$scope" --arg text "$text" '. + [{$name, $scope, $text}]' <<<"$unclear")
       fi
-    done < <(jq -rs 'add // [] | map(select(.probe != null)) | unique_by([.name, .host, .probe.attr, .probe.program])[] | [.name, .host, .probe.attr, .probe.program] | @tsv' "$all")
+    done < <(jq -rs 'add // [] | map(select(.probe != null)) | unique_by([.name, .scope, .host, .probe.attr, .probe.program])[] | [.name, .scope, .host, .probe.attr, .probe.program] | @tsv' "$all")
   fi
   out=$(jq -rs --arg today "$(date +%F)" --argjson fixed "$fixed" --argjson tested "$tested" --argjson unclear "$unclear" --argjson json "$json" -f "$KIN_WORKAROUNDS_LIST" "$all") || return 1
   if [ "$json" = true ]; then
