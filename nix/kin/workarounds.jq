@@ -1,8 +1,9 @@
 (add // [])
 | map(.fixed = (.probe != null and ([.name, .host, .probe.attr, .probe.program] | IN($fixed[]))) | .gone = (.obsolete or .fixed))
-| group_by(.name)
+| group_by([.name, .scope])
 | map({
     name: .[0].name,
+    scope: .[0].scope,
     hosts: (map(.host) | unique),
     reviewBy: (map(.reviewBy) | min),
     keeps: ([.[].keeps | values] | unique),
@@ -11,7 +12,7 @@
     due: [.[] | select(.reviewBy <= $today)],
     hasProbe: any(.[]; .probe != null)
   })
-| sort_by(.reviewBy, .name) as $all
+| sort_by(.reviewBy, .name, .scope) as $all
 | [
     $all[]
     | (
@@ -31,7 +32,10 @@
   ] as $act
 | "\($all | length) workarounds, soonest review first:",
   ($all[]
-    | "  \(.reviewBy) \(.name) (\(.hosts | join(", "))), "
-      + (if (.keeps | length) == 0 then "names no need" else "keeps \(.keeps | join(", "))" end)
-      + (if .hasProbe then (if $tested then ", tested" else ", has a test" end) else "" end)),
+    | . as $e
+    | "  \($e.reviewBy) \($e.name) (\($e.hosts | join(", ")))"
+      + (if ([$all[] | select(.name == $e.name) | .scope] | unique | length) > 1 then " [\($e.scope)]" else "" end)
+      + ", "
+      + (if ($e.keeps | length) == 0 then "names no need" else "keeps \($e.keeps | join(", "))" end)
+      + (if $e.hasProbe then (if $tested then ", tested" else ", has a test" end) else "" end)),
   (if ($act | length) == 0 then "", "None is past its review date or known to be unneeded." else "", "Act on these:", $act[] end)

@@ -9,6 +9,20 @@ disable-model-invocation: false
 In a configuration that imports Kintsugi's `nixosModules.workarounds` or `homeManagerModules.workarounds`, every temporary workaround declares a `kintsugi.workarounds.<name>` entry beside the code it changes, and every build warns once the entry is obsolete or past its review date.
 The entry is the reminder; nothing else records the workaround in the source.
 
+Before the first entry, a project imports the module and sets `kintsugi.today` to its last commit date, without which evaluation fails:
+
+```nix
+imports = [ inputs.kintsugi.nixosModules.workarounds ];
+kintsugi.today = self.lastModifiedDate;
+```
+
+Entries in Home Manager also need, in the user's configuration, the Home Manager module and `kintsugi.today` set again, because the NixOS setting does not reach it:
+
+```nix
+imports = [ inputs.kintsugi.homeManagerModules.workarounds ];
+kintsugi.today = self.lastModifiedDate;
+```
+
 ## The entry
 
 ```nix

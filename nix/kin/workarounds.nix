@@ -4,7 +4,7 @@ let
   lib = host.lib or host.pkgs.lib or host._module.args.pkgs.lib;
   attr = lib.concatMapStringsSep "." builtins.toJSON;
   scoped =
-    path: scope:
+    path: scopeName: scope:
     lib.mapAttrsToList (
       name: w:
       let
@@ -12,8 +12,8 @@ let
       in
       {
         inherit name;
+        scope = scopeName;
         inherit (w) reviewBy keeps obsolete;
-        inherit (report) files;
         messages = { inherit (report.messages) obsolete due fixed; };
         probe =
           if w.probe == null then
@@ -48,7 +48,7 @@ let
       }
     ) (scope.kintsugi.workarounds or { });
 in
-scoped [ ] config
+scoped [ ] "NixOS" config
 ++ lib.concatLists (
   lib.mapAttrsToList (
     user:
@@ -56,6 +56,6 @@ scoped [ ] config
       "home-manager"
       "users"
       user
-    ]
+    ] "Home Manager user ${user}"
   ) (config.home-manager.users or { })
 )
