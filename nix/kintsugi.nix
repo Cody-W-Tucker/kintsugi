@@ -227,6 +227,7 @@ let
               runtimeInputs = [
                 pkgs.coreutils
                 pkgs.gnused
+                pkgs.util-linux
               ];
               runtimeEnv = {
                 PROBE_DIR = probeDirectory;

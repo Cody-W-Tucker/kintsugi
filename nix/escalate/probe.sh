@@ -12,12 +12,18 @@ due() {
   [ $(($(date +%s) - ran)) -ge $((INTERVAL_SECONDS - TICK_SECONDS / 2)) ]
 }
 
-if [ "${1-}" = --if-due ] && ! due; then
-  exit 0
+exec 9>"$PROBE_DIR/$UNIT.lock"
+if [ "${1-}" = --if-due ]; then
+  flock -n 9 || exit 0
+  if ! due; then
+    exit 0
+  fi
+else
+  flock 9
 fi
 
 status=0
-reading=$(timeout "$TIMEOUT_SECONDS" "$PROBE" </dev/null) || status=$?
+reading=$(timeout "$TIMEOUT_SECONDS" "$PROBE" 9>&- </dev/null) || status=$?
 success=1
 if [ "$status" != 0 ]; then
   echo "Could not tell: the check ended with status $status." >&2
