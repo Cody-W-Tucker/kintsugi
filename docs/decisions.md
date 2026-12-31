@@ -35,3 +35,7 @@ The checker holds the queue rather than the session runner, because it reads wha
 A timer runs each probe and writes its reading for the Prometheus node exporter, so probe objectives alert, queue and recover exactly like query objectives, and an agent starts only once a reading is off target. A probe that fails keeps its last reading, because not knowing is neither met nor recovered, and raises its own `<objective>-unclear` alert if it goes on. A probe that prints nothing drops the reading, so a quiet service does not look broken.
 
 The command an agent is given to check its work is the one the timer runs, and it records what it finds. Otherwise a probe that runs every 30 days would keep its alert firing for a month after the fix.
+
+## Alert-only is set per alert
+
+`notifyOnly` sends the person one message and starts no agent. It suits an alert whose failures are not understood yet: the person learns what really breaks before deciding what an agent should do about it. It is a setting on each alert or objective rather than on the machine, so trying one out changes nothing for the rest. The message is sent once and closed on recovery, with no reminders, because the person already has it. It does not wait for an agent busy on the same machine, since nothing is being repaired. A probe objective's `-unclear` alert follows the same setting.

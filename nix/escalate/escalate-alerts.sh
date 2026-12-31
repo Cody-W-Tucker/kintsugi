@@ -148,7 +148,15 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
       fi
       mkdir "$problem"
     fi
-    if [ -e "$problem/handed-to-agent" ]; then
+    footer=$ANSWER_GOES_TO_AGENT
+    if [ "$(jq -r '.annotations.notifyOnly // ""' <<<"$alert")" = true ]; then
+      if [ -e "$problem/told-person" ]; then
+        continue
+      fi
+      record=$problem/told-person
+      headline=""
+      footer=$NO_AGENT_SENT
+    elif [ -e "$problem/handed-to-agent" ]; then
       if ! older_than_remind "$problem/handed-to-agent" ||
         { [ -e "$problem/told-person" ] && ! older_than_remind "$problem/told-person"; } ||
         question_waiting "$session"; then
@@ -172,8 +180,8 @@ for host in $(jq -r '[.[].labels.host] | unique[]' <<<"$firing"); do
 
     if [ -n "$record" ]; then
       sent=0
-      title="$headline ${summary%%. *}"
-      details=$(printf '%s\n\nChecked on %s. %s' "$block" "$(date '+%B %-d')" "$ANSWER_GOES_TO_AGENT")
+      title="${headline:+$headline }${summary%%. *}"
+      details=$(printf '%s\n\nChecked on %s. %s' "$block" "$(date '+%B %-d')" "$footer")
       reminder=$(notify_as "$session" ask "${title:0:180}" <<<"$details") || sent=$?
       if [ -n "$reminder" ]; then
         echo "$reminder" >"$record"
