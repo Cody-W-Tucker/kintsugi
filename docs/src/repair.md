@@ -107,5 +107,5 @@ Other software can report a problem without Prometheus, in a fresh session of it
 | Gap | What it costs you | A way to close it |
 | --- | --- | --- |
 | Probe objectives are refused, not run | Checks that need running a program cannot be declared | Schedule each probe at its interval and feed its reading to the checker |
-| No record of each repair's cause, fix, and whether it held (`kin seams`) | The only record is the summary posted to the repairs channel, and nothing checks later whether the fix held | Keep one record per repair, list earlier tries for a fresh session, and report from it with `kin status`: what's holding and what's broken |
+| No seam joins a repair to its problem, its cause and fix, later sessions, or a later check whether it held | The only record is the summary posted to the repairs channel, and nothing checks later whether the fix held | Keep one record per repair linking those, list earlier tries for a fresh session, and report from it what is holding and what is broken |
 
