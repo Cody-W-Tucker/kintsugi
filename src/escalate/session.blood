@@ -1,5 +1,7 @@
 namespace kintsugi.escalate
 
+priv const EXEC_MODE_MASK: u16 = 0x49u16
+
 priv fn wall_epoch_ns() -> u64 needs { std.sys.Clock } {
     let ns = std.sys.Clock.wall().ns
     if ns < 0 { 0u64 } else { ns.to_u64() }
@@ -7,6 +9,37 @@ priv fn wall_epoch_ns() -> u64 needs { std.sys.Clock } {
 
 pub fn generate_session_id() -> str needs { std.sys.Clock } {
     "ses_kintsugi_${wall_epoch_ns()}"
+}
+
+priv fn is_protocol_name(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    let first = name.byte(0)
+    if !((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')) {
+        return false
+    }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+pub fn find_protocol(protocols_dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if protocols_dir.is_empty() || !is_protocol_name(name) {
+        return .None
+    }
+    let path = "$protocols_dir/$name"
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if !(st.kind is .File) || (st.mode & EXEC_MODE_MASK) == 0u16 {
+        return .None
+    }
+    .Some(path)
 }
 
 pub fn enqueue_agent_prompt(repair_dir: str, session: str, prompt: str) needs {
