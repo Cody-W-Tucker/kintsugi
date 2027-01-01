@@ -1,0 +1,690 @@
+namespace kintsugi.sessions
+
+priv const USAGE: str = "Usage: kintsugi repair-sessions"
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const NANOS_PER_SECOND: i64 = 1_000_000_000
+priv const AGENT_TIMEOUT_SECONDS: u64 = 14400
+priv const MAX_HEADLINE_CHARS: u64 = 180
+priv const MAX_SUMMARY_CHARS: u64 = 6000
+priv const MIN_RETENTION_MINUTES: u64 = 10080
+priv const EXTRA_RETENTION_MINUTES: u64 = 1440
+priv const DEFAULT_POLL_SECONDS: u64 = 15
+priv const DAEMON_RUN_SECONDS: u64 = 3600
+
+pub struct Config {
+    pub repair_dir: str
+    pub escalate_state_dir: str = ""
+    pub agent_command: str
+    pub agent_directory: str
+    pub protocols_dir: str = ""
+    pub instructions: str = ""
+    pub no_agent: str = "No agent could do this:"
+    pub remind_seconds: u64 = 0
+    pub service_name: str = "kintsugi-repair-sessions"
+    pub poll_seconds: u64 = DEFAULT_POLL_SECONDS
+}
+
+pub struct AgentInvocation {
+    pub program: str
+    pub args: Vec<str>
+    pub working_dir: str
+    pub stdin_text: str
+    pub session: str
+    pub subject: str
+    pub timeout_seconds: u64
+}
+
+pub struct AgentResult {
+    pub succeeded: bool
+    pub stdout: str
+}
+
+pub shareable service AgentExecutor {
+    fn run(invocation: AgentInvocation) -> AgentResult;
+}
+
+pub shareable service SessionWorker {
+    fn handle(session: str);
+}
+
+priv fn build_agent_env(base_env: [(str, str)], session: str, subject: str) -> Vec<str> {
+    let entries: Vec<str> = []
+    for (key, value) in base_env {
+        if key != "KINTSUGI_SUBJECT" && key != "BOARD_SESSION" && key != "BOARD_FROM" {
+            entries.push("$key=$value")
+        }
+    }
+    entries.push("KINTSUGI_SUBJECT=$subject")
+    entries.push("BOARD_SESSION=$session")
+    entries.push("BOARD_FROM=agent")
+    entries
+}
+
+pub layer AgentExecutor.Live(move base_env: Vec<(str, str)>): AgentExecutor needs { std.sys.Process } {
+    fn run(invocation: AgentInvocation) -> AgentResult {
+        let cmd = std.sys.command(invocation.program)
+        for arg in invocation.args {
+            std.sys.arg(mut cmd, arg)
+        }
+        cmd.cwd = invocation.working_dir.clone()
+        cmd.env = .Some(build_agent_env(base_env.view_of(), invocation.session, invocation.subject))
+        cmd.stderr = std.sys.Stream.Inherit
+        if invocation.timeout_seconds > 0 {
+            std.sys.timeout(mut cmd, invocation.timeout_seconds * SECOND_NS)
+        }
+        let child = std.sys.spawn_stdin(cmd) catch {
+            std.sys.IoError { .. } => return AgentResult { succeeded: false, stdout: "" },
+        }
+        child.write_all(std.bytes.of_str(invocation.stdin_text)) catch {
+            std.sys.IoError { kind, .. } => if !(kind is .BrokenPipe) {
+                std.sys.PipeChild.abort(move child)
+                return AgentResult { succeeded: false, stdout: "" }
+            },
+        }
+        let out = std.sys.PipeChild.close(move child) catch {
+            std.sys.IoError { .. } => return AgentResult { succeeded: false, stdout: "" },
+        }
+        if out.timed_out {
+            return AgentResult { succeeded: false, stdout: out.stdout }
+        }
+        let ok = match out.status {
+            .Code { code } => code == 0,
+            _ => false,
+        }
+        AgentResult { succeeded: ok, stdout: out.stdout }
+    }
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    st.kind is .Dir
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn read_optional_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try std.sys.Fs.read_text(path)
+}
+
+priv fn remove_file_best_effort(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) {
+            std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not remove $path")
+        },
+    }
+}
+
+priv fn touch_file(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not touch $path")
+            return
+        },
+    }
+    std.sys.Fs.set_times_fd(fd, std.sys.FileTime.Now, std.sys.FileTime.Now) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not update time on $path"),
+    }
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn leaf_name(path: str) -> str {
+    let idx: u64 = path.len()
+    while idx > 0 {
+        idx -= 1
+        if path.byte(idx) == '/' {
+            return path[idx + 1..path.len()].clone()
+        }
+    }
+    path.clone()
+}
+
+priv fn file_has_exact_line(path: str, target: str) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    for line in text.lines() {
+        if line == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_safe_task_id(id: str) -> bool {
+    !id.is_empty() && !id.contains("/") && id != "." && id != ".."
+}
+
+priv fn retention_minutes(remind_seconds: u64) -> u64 {
+    std.num.max(((remind_seconds + 59) / 60) + EXTRA_RETENTION_MINUTES, MIN_RETENTION_MINUTES)
+}
+
+priv fn session_referenced(escalate_state_dir: str, session: str) -> bool needs { std.sys.Fs } {
+    if escalate_state_dir.is_empty() || !is_dir(escalate_state_dir) {
+        return false
+    }
+    let hosts = std.sys.Fs.list(escalate_state_dir) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    for host in hosts {
+        let host_dir = "$escalate_state_dir/${host.name}"
+        if !is_dir(host_dir) {
+            continue
+        }
+        let entries = std.sys.Fs.list(host_dir) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        for entry in entries {
+            if !entry.name.ends_with(".session") {
+                continue
+            }
+            let stem = entry.name[0..entry.name.len() - 8]
+            let problem_dir = "$host_dir/$stem"
+            if is_dir(problem_dir) && file_has_exact_line("$host_dir/${entry.name}", session) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn session_is_active_or_recent(session_dir: str, cutoff_ns: i64) -> bool needs { std.sys.Fs } {
+    let dir_stat = std.sys.Fs.stat(session_dir) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if dir_stat.modified.ns > cutoff_ns {
+        return true
+    }
+    let entries = std.fs_ops.walk_dir(session_dir) catch {
+        std.sys.IoError { .. } => return true,
+    }
+    for entry in entries {
+        if leaf_name(entry.path).starts_with("prompt-") {
+            return true
+        }
+        let st = std.sys.Fs.stat(entry.path) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        if st.modified.ns > cutoff_ns {
+            return true
+        }
+    }
+    false
+}
+
+pub fn collect_replies(session: str, config: Config) needs {
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+    kintsugi.escalate.Board,
+} {
+    let session_dir = "${config.repair_dir}/$session"
+    let tasks = kintsugi.escalate.Board.asked(session) catch {
+        kintsugi.common.Trouble { .. } => return,
+    }
+    let has_open = false
+    for task in tasks {
+        if task.state == "open" {
+            has_open = true
+            continue
+        }
+        if task.state != "closed" {
+            continue
+        }
+        if !is_safe_task_id(task.id) {
+            continue
+        }
+        let seen_path = "$session_dir/seen-${task.id}"
+        if path_exists(seen_path) {
+            continue
+        }
+        let reply: Option<str> = if task.closed_reason == .Some("answered") {
+            let answer = task.answer ?? "The answer was deleted. Ask again."
+            .Some("The person answered \"${task.title}\":\n$answer")
+        } else if task.closed_reason == .Some("dismissed") && !task.quiet {
+            .Some("The person dismissed \"${task.title}\" without answering. Do not do what it asked about.")
+        } else {
+            .None
+        }
+        if reply is .Some(msg) {
+            let full = if config.instructions.is_empty() {
+                msg
+            } else {
+                "$msg\n\n${config.instructions}"
+            }
+            let queued = try {
+                kintsugi.escalate.enqueue_agent_prompt(config.repair_dir, session, full)?
+                true
+            } catch {
+                kintsugi.common.Trouble { message } => {
+                    std.sys.Stdio.eprintln("kintsugi-repair-sessions: $message")
+                    false
+                },
+            }
+            if !queued {
+                continue
+            }
+        }
+        touch_file(seen_path)
+    }
+
+    if has_open {
+        return
+    }
+    let ret_min = retention_minutes(config.remind_seconds)
+    let cutoff_ns = std.sys.Clock.wall().ns - (ret_min.to_i64() * 60 * NANOS_PER_SECOND)
+    if session_is_active_or_recent(session_dir, cutoff_ns) || session_referenced(config.escalate_state_dir, session) {
+        return
+    }
+    std.sys.Fs.with_lock("$session_dir.lock", std.os.FlockMode.Exclusive, || {
+        if !session_is_active_or_recent(session_dir, cutoff_ns) && !session_referenced(config.escalate_state_dir, session) {
+            std.sys.Fs.remove_tree(session_dir)?
+        }
+    }) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) {
+            std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not clean up $session")
+        },
+    }
+}
+
+priv fn first_line(text: str) -> str {
+    let idx = text.find("\n") catch {
+        NotFound { .. } => return text.clone(),
+    }
+    text[0..idx].clone()
+}
+
+priv fn pad_two_digits(n: u8) -> str {
+    if n < 10u8 { "0$n" } else { "$n" }
+}
+
+priv fn format_error_timestamp() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let dt = std.time.local(now) catch {
+        std.sys.IoError { .. } => std.time.utc(now),
+    }
+    let hour: u8 = dt.time.hour
+    let minute: u8 = dt.time.minute
+    let day: u8 = dt.date.day
+    "${pad_two_digits(hour)}:${pad_two_digits(minute)} on ${std.time.month_long(dt.date.month)} $day"
+}
+
+priv fn list_prompt_paths(session_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(session_dir) catch {
+        std.sys.IoError { .. } => return names,
+    }
+    for entry in entries {
+        if entry.name.starts_with("prompt-") {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort()
+    let paths: Vec<str> = []
+    for name in names {
+        paths.push("$session_dir/$name")
+    }
+    paths
+}
+
+priv struct ProtocolFinish {
+    session: str
+    session_dir: str
+    text: str
+    summary: str
+}
+
+priv fn finish_protocol(info: ProtocolFinish) needs {
+    std.sys.Fs,
+    std.sys.Stdio,
+    kintsugi.escalate.Board,
+} {
+    std.sys.write_text("${info.session_dir}/handoff", "${info.text}\n\nWhat happened so far:\n${info.summary}\n") catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not write handoff for ${info.session}"),
+    }
+    let task = kintsugi.escalate.strip_trailing_newlines(read_optional_text("${info.session_dir}/protocol-task") ?? "")
+    if !task.is_empty() && !kintsugi.escalate.Board.done(info.session, task) {
+        std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not close task $task of ${info.session}")
+    }
+    remove_file_best_effort("${info.session_dir}/protocol")
+    remove_file_best_effort("${info.session_dir}/protocol-task")
+}
+
+pub fn run_agent(session: str, config: Config) -> bool needs {
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+    kintsugi.escalate.Board,
+    AgentExecutor,
+} {
+    let session_dir = "${config.repair_dir}/$session"
+    let prompts = list_prompt_paths(session_dir)
+    if prompts.is_empty() {
+        return true
+    }
+    let raw_text = ""
+    for prompt_path in prompts {
+        raw_text.push(read_optional_text(prompt_path) ?? "")
+    }
+    let text = kintsugi.escalate.strip_trailing_newlines(raw_text)
+    let has_protocol = path_exists("$session_dir/protocol")
+    let has_handoff = path_exists("$session_dir/handoff")
+
+    let program = config.agent_command.clone()
+    let cmd_args: Vec<str> = [session.clone()]
+    let timeout_seconds: u64 = AGENT_TIMEOUT_SECONDS
+
+    if has_protocol {
+        let proto_name = kintsugi.escalate.strip_trailing_newlines(read_optional_text("$session_dir/protocol") ?? "")
+        if kintsugi.escalate.find_protocol(config.protocols_dir, proto_name) is .Some(proto_path) {
+            program = proto_path
+            cmd_args = ["repair", session.clone()]
+            timeout_seconds = 0
+        } else if !config.instructions.is_empty() {
+            text.push("\n\n${config.instructions}")
+        }
+    } else if has_handoff {
+        let handoff = kintsugi.escalate.strip_trailing_newlines(read_optional_text("$session_dir/handoff") ?? "")
+        text = "$handoff\n\n$text"
+    }
+
+    let headline = kintsugi.escalate.first_sentence(first_line(text))
+    let short_headline = kintsugi.escalate.truncate_chars(headline, MAX_HEADLINE_CHARS)
+    let subject = kintsugi.escalate.strip_trailing_newlines(read_optional_text("$session_dir/subject") ?? "")
+
+    let result = AgentExecutor.run(AgentInvocation {
+        program,
+        args: cmd_args,
+        working_dir: config.agent_directory.clone(),
+        stdin_text: text.clone(),
+        session: session.clone(),
+        subject,
+        timeout_seconds,
+    })
+
+    let agent_stopped = !result.succeeded
+    let captured = kintsugi.escalate.strip_trailing_newlines(result.stdout)
+    let summary = ""
+    let failure_task_id = ""
+    let ask_ok = true
+
+    if !agent_stopped {
+        summary = if captured.is_empty() {
+            "The agent finished without a summary."
+        } else {
+            captured
+        }
+    } else {
+        summary = "${config.no_agent} The agent stopped with an error.\n\n$captured"
+        let failed_session = if has_protocol || has_handoff { session.clone() } else { "repair-failed" }
+        let failed_footer = if has_protocol || has_handoff { "" } else { "Answers here do not start an agent." }
+        let when = format_error_timestamp()
+        let ask_details = if failed_footer.is_empty() {
+            "$text\n\nThe agent stopped with an error at $when. To see why: journalctl -u ${config.service_name}."
+        } else {
+            "$text\n\nThe agent stopped with an error at $when. To see why: journalctl -u ${config.service_name}. $failed_footer"
+        }
+        let outcome = kintsugi.escalate.Board.ask(
+            failed_session,
+            "${config.no_agent} $short_headline",
+            ask_details,
+            false,
+        )
+        match outcome {
+            .Created { task_id } => {
+                failure_task_id = task_id
+                ask_ok = true
+            },
+            .FallbackOnly { task_id } => {
+                failure_task_id = task_id
+                ask_ok = true
+            },
+            .Failed { task_id } => {
+                failure_task_id = task_id ?? ""
+                ask_ok = false
+            },
+        }
+    }
+
+    if has_protocol {
+        finish_protocol(ProtocolFinish {
+            session: session.clone(),
+            session_dir: session_dir.clone(),
+            text: text.clone(),
+            summary: summary.clone(),
+        })
+        if agent_stopped && failure_task_id.is_empty() {
+            remove_file_best_effort("$session_dir/handoff")
+        }
+    } else if !agent_stopped || failure_task_id.is_empty() {
+        remove_file_best_effort("$session_dir/handoff")
+    }
+
+    for prompt_path in prompts {
+        remove_file_best_effort(prompt_path)
+    }
+
+    std.sys.Stdio.write_out("$summary\n") catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not write summary for $session"),
+    }
+
+    let post_message = "**$short_headline**\n\n${kintsugi.escalate.truncate_chars(summary, MAX_SUMMARY_CHARS)}\n"
+    if !kintsugi.escalate.Board.post(session, "repairs", post_message) {
+        std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not post $session's summary to the repairs channel")
+    }
+
+    if agent_stopped && !ask_ok {
+        if !failure_task_id.is_empty() {
+            std.sys.Stdio.eprintln("kintsugi-repair-sessions: task $failure_task_id was created for $session, but the person was not notified")
+        } else {
+            std.sys.Stdio.eprintln("kintsugi-repair-sessions: no task could be created for $session's failed repair, and the person was not notified")
+        }
+        return false
+    }
+    true
+}
+
+pub fn handle_session(session: str, config: Config) needs {
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+    kintsugi.escalate.Board,
+    AgentExecutor,
+} {
+    let session_dir = "${config.repair_dir}/$session"
+    std.sys.Fs.with_lock("$session_dir/lock", std.os.FlockMode.ExclusiveNonBlocking, || {
+        collect_replies(session, config)
+        if is_dir(session_dir) {
+            let _ = run_agent(session, config)
+        }
+    }) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .WouldBlock) && !(kind is .NotFound) {
+            std.sys.Stdio.eprintln("kintsugi-repair-sessions: could not lock $session")
+        },
+    }
+}
+
+priv layer LiveSessionWorker(
+    move config: Config,
+    move board_env: kintsugi.escalate.BoardEnv,
+    move base_env: Vec<(str, str)>,
+): SessionWorker needs {
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    fn handle(session: str) {
+        provide {
+            kintsugi.escalate.Board.Configured(board_env.clone()),
+            AgentExecutor.Live(base_env.clone()),
+        } {
+            handle_session(session, config)
+        }
+    }
+}
+
+priv fn list_session_dirs(repair_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let sessions: Vec<str> = []
+    let entries = std.sys.Fs.list(repair_dir) catch {
+        std.sys.IoError { .. } => return sessions,
+    }
+    for entry in entries {
+        if entry.name.starts_with("ses_kintsugi_") && is_dir("$repair_dir/${entry.name}") {
+            sessions.push(entry.name.clone())
+        }
+    }
+    sessions.sort()
+    sessions
+}
+
+priv fn reap_finished_tasks(
+    move tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>,
+) -> Vec<std.tasks.Task<(), std.tasks.NoError>> needs { std.tasks.Tasks } {
+    let remaining: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    while !tasks.is_empty() {
+        let task = tasks.pop_linear() catch {
+            NotFound { .. } => break,
+        }
+        if std.tasks.Task.is_finished(task) {
+            std.tasks.Task.join_ok(move task)
+        } else {
+            remaining.push_linear(move task)
+        }
+    }
+    tasks.drain_with { move task =>
+        std.tasks.Task.join_ok(move task)
+    }
+    remaining
+}
+
+pub fn run_daemon(
+    repair_dir: str,
+    poll_seconds: u64,
+    max_run_seconds: u64,
+) needs {
+    std.sys.Clock,
+    std.sys.Fs,
+    std.tasks.Tasks,
+    SessionWorker,
+} fails { kintsugi.common.Trouble } {
+    std.sys.Fs.make_dir_all(repair_dir) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create $repair_dir"),
+    }
+    let started = std.time.Timer.start()
+    let max_run_ns = max_run_seconds * SECOND_NS
+    let in_flight = std.sync.Mutex.new<Set<str>>(Set.new<str>())
+    let work = std.sync.Channel.new<str>(0)
+    let active: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+
+    scope {
+        while true {
+            active = reap_finished_tasks(move active)
+            let sessions = list_session_dirs(repair_dir)
+            for session in sessions {
+                let claimed = in_flight.with { mut set => set.insert(session.clone()) }
+                if !claimed {
+                    continue
+                }
+                match work.try_send(session.clone()) {
+                    .Ok(_) => (),
+                    .Err(_) => {
+                        in_flight.with { mut set => let _ = set.remove(session) }
+                        continue
+                    },
+                }
+                let task = fork {
+                    let received = try work.recv()
+                    if received is .Ok(session_name) {
+                        defer in_flight.with { mut set => let _ = set.remove(session_name) }
+                        SessionWorker.handle(session_name)
+                    }
+                }
+                active.push_linear(move task)
+            }
+            if started.elapsed_ns() >= max_run_ns {
+                break
+            }
+            std.sys.Clock.sleep(std.time.seconds(poll_seconds.to_i64()))
+        }
+        std.sync.Channel.close(work)
+        active.drain_with { move task =>
+            std.tasks.Task.join_ok(move task)
+        }
+    }
+    std.sync.Channel.release(move work)
+    let _ = std.sync.Mutex.into_inner(move in_flight)
+}
+
+priv fn load_config() -> Config needs { std.sys.Env } fails { kintsugi.common.Trouble } {
+    let repair_dir = kintsugi.common.required_env("REPAIR_DIR")?
+    let agent_command = kintsugi.common.required_env("AGENT_COMMAND")?
+    let agent_directory = kintsugi.common.required_env("AGENT_DIRECTORY")?
+    let remind_seconds = match kintsugi.common.optional_env("REMIND_SECONDS") {
+        .Some(raw) => std.num.parse_u64(raw) ?? fail kintsugi.common.trouble("REMIND_SECONDS is not a whole number"),
+        .None => 0u64,
+    }
+    let poll_seconds = match kintsugi.common.optional_env("POLL_SECONDS") {
+        .Some(raw) => std.num.parse_u64(raw) ?? fail kintsugi.common.trouble("POLL_SECONDS is not a whole number"),
+        .None => DEFAULT_POLL_SECONDS,
+    }
+    Config {
+        repair_dir,
+        escalate_state_dir: kintsugi.common.optional_env("ESCALATE_STATE_DIR") ?? "",
+        agent_command,
+        agent_directory,
+        protocols_dir: kintsugi.common.optional_env("PROTOCOLS_DIR") ?? "",
+        instructions: kintsugi.common.optional_env("INSTRUCTIONS") ?? "",
+        no_agent: kintsugi.common.optional_env("NO_AGENT") ?? "No agent could do this:",
+        remind_seconds,
+        service_name: kintsugi.common.optional_env("SERVICE_NAME") ?? "kintsugi-repair-sessions",
+        poll_seconds,
+    }
+}
+
+priv fn dispatch(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.tasks.Tasks,
+} fails { kintsugi.common.Trouble } {
+    if !args.is_empty() {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let config = load_config()?
+    let board_env = kintsugi.escalate.capture_board_env()
+    let base_env = std.sys.Env.vars()
+    let repair_dir = config.repair_dir.clone()
+    let poll_seconds = config.poll_seconds
+    provide {
+        LiveSessionWorker(move config, move board_env, move base_env),
+    } {
+        run_daemon(repair_dir, poll_seconds, DAEMON_RUN_SECONDS)?
+    }
+    0
+}
+
+pub fn run_cli(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.tasks.Tasks,
+} {
+    dispatch(args) catch {
+        kintsugi.common.Trouble { message } => {
+            std.sys.Stdio.eprintln("kintsugi-repair-sessions: $message")
+            1
+        },
+    }
+}

@@ -166,3 +166,29 @@ pub fn format_problem_block(details: ProblemDetails) -> str needs { std.sys.Cloc
     }
     std.text.join(parts, "\n")
 }
+
+pub fn first_sentence(text: str) -> str {
+    let idx = text.find(". ") catch {
+        NotFound { .. } => return text.clone(),
+    }
+    text[0..idx].clone()
+}
+
+pub fn truncate_chars(text: str, max_chars: u64) -> str {
+    let count: u64 = 0
+    let byte_pos: u64 = 0
+    while byte_pos < text.len() && count < max_chars {
+        let decoded = std.text.decode_char(text, byte_pos)
+        byte_pos += decoded.len
+        count += 1
+    }
+    text[0..byte_pos].clone()
+}
+
+pub fn strip_trailing_newlines(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '\n' {
+        end -= 1
+    }
+    text[0..end].clone()
+}

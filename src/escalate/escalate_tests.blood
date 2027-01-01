@@ -111,9 +111,9 @@ test "format_problem_block defaults objective label to Reading and skips reading
 }
 
 test "parse_board_tasks parses JSON lines and handles optional fields" {
-    let input = "{\"id\":\"t1\",\"title\":\"Still broken\",\"state\":\"open\",\"quiet\":false}\n\n{\"id\":\"t2\",\"title\":\"Quiet task\",\"state\":\"closed\",\"closed_reason\":\"answered\",\"quiet\":true,\"answer\":\"Reboot it\"}\n"
+    let input = "{\"id\":\"t1\",\"title\":\"Still broken\",\"state\":\"open\",\"quiet\":false}\n\n{\"id\":\"t2\",\"title\":\"Quiet task\",\"state\":\"closed\",\"closed_reason\":\"answered\",\"quiet\":true,\"answer\":\"Reboot it\"}\n{\"id\":2,\"title\":\"Numeric id\",\"state\":\"closed\",\"closed_reason\":\"answered\",\"quiet\":false,\"answer\":\"Free space\"}\n"
     let tasks = kintsugi.escalate.parse_board_tasks(input)?
-    assert tasks.len() == 2
+    assert tasks.len() == 3
     assert tasks[0] == kintsugi.escalate.BoardTask {
         id: "t1",
         title: "Still broken",
@@ -130,9 +130,65 @@ test "parse_board_tasks parses JSON lines and handles optional fields" {
         quiet: true,
         answer: .Some("Reboot it"),
     }
+    assert tasks[2] == kintsugi.escalate.BoardTask {
+        id: "2",
+        title: "Numeric id",
+        state: "closed",
+        closed_reason: .Some("answered"),
+        quiet: false,
+        answer: .Some("Free space"),
+    }
 
     let failed = try kintsugi.escalate.parse_board_tasks("{bad json")
     assert failed.is_err()
+}
+
+test "first_sentence truncate_chars and strip_trailing_newlines handle edge cases" {
+    assert kintsugi.escalate.first_sentence("First sentence. Second sentence.") == "First sentence"
+    assert kintsugi.escalate.first_sentence("Single sentence.") == "Single sentence."
+    assert kintsugi.escalate.first_sentence("No period") == "No period"
+    assert kintsugi.escalate.truncate_chars("abcdef", 3) == "abc"
+    assert kintsugi.escalate.truncate_chars("abc", 10) == "abc"
+    assert kintsugi.escalate.truncate_chars("héllo", 2) == "hé"
+    assert kintsugi.escalate.strip_trailing_newlines("hello\n\n") == "hello"
+    assert kintsugi.escalate.strip_trailing_newlines("hello") == "hello"
+    assert kintsugi.escalate.strip_trailing_newlines("\n\n") == ""
+}
+
+test "find_protocol validates name follows symlinks and requires executable file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-proto-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let proto_dir = "$root/protocols"
+        let bin_dir = "$root/bin"
+        std.sys.Fs.make_dir_all(proto_dir)?
+        std.sys.Fs.make_dir_all(bin_dir)?
+
+        let exec_target = "$bin_dir/real-proto"
+        let fd_exec = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(exec_target), std.sys.OpenHow.ReadWriteCreateTrunc, 493u32)?
+        defer std.sys.Fs.close_quiet(move fd_exec)
+        std.sys.Fs.write_all(fd_exec, std.bytes.of_str("#!/bin/sh\n"))?
+        std.sys.Fs.symlink(exec_target, "$proto_dir/package-conflict")?
+
+        let non_exec = "$proto_dir/plain-file"
+        let fd_plain = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(non_exec), std.sys.OpenHow.ReadWriteCreateTrunc, 420u32)?
+        defer std.sys.Fs.close_quiet(move fd_plain)
+        std.sys.Fs.write_all(fd_plain, std.bytes.of_str("data\n"))?
+
+        std.sys.Fs.make_dir_all("$proto_dir/sub-dir")?
+
+        assert kintsugi.escalate.find_protocol(proto_dir, "package-conflict") == .Some("$proto_dir/package-conflict")
+        assert kintsugi.escalate.find_protocol(proto_dir, "plain-file") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "sub-dir") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "missing") == .None
+        assert kintsugi.escalate.find_protocol("", "package-conflict") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "-leading-dash") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "UpperCase") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "../bin/real-proto") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "bad_underscore") == .None
+    }
 }
 
 test "generate_session_id and enqueue_agent_prompt write locked prompt file" {

@@ -145,6 +145,10 @@ priv layer ScriptedEnv(move state: std.sync.Shared<std.sync.Mutex<FakeState>>):
         })
     }
 
+    fn post(_session: str, _channel: str, _message: str) -> bool {
+        true
+    }
+
     fn ensure_root() fails { kintsugi.common.Trouble } {}
 
     fn prune_old_tries(cutoff_seconds: i64) {
