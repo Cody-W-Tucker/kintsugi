@@ -5,17 +5,28 @@ name=${0##*/}
 case "${name#*-}" in
   agent)
     cat >>agent.in
+    if [ -e merges ]; then
+      git -C merges commit --quiet --allow-empty -m "Fix the conflict"
+      git -C merges push --quiet origin main
+      echo "MERGED: $(git -C merges rev-parse HEAD)"
+      exit 0
+    fi
     echo "The agent took over."
     ;;
   diagnose)
     cat >diagnose.in
     echo "DIAGNOSIS: $(cat diagnosis)"
     ;;
-  evidence) echo "the build log" ;;
-  status) echo failed ;;
-  head) echo 1111111111111111111111111111111111111111 ;;
-  contains) if [ "$1" = "$2" ]; then echo yes; else echo no; fi ;;
-  retry) echo "$1" >>retried ;;
+  journalctl) echo "the build log" ;;
+  systemctl)
+    case "$1" in
+      show) cat state ;;
+      start)
+        echo "${*: -1}" >>retried
+        echo inactive >state
+        ;;
+    esac
+    ;;
   notify)
     case "$1" in
       ask)

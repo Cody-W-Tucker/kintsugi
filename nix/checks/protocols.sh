@@ -7,6 +7,11 @@ fail() {
   exit 1
 }
 
+export PATH=$PROGRAM_STUBS:$PATH HOME=$PWD
+git config --global user.name check
+git config --global user.email check@example.invalid
+git config --global init.defaultBranch main
+
 start() {
   STUBS=$PWD/$1
   export STUBS POLL_SECONDS=1
@@ -15,12 +20,13 @@ start() {
   sed "s|/var/lib/kintsugi|$PWD/state-$1|g" "$3" >"sessions-$1"
   chmod +x "escalate-$1" "sessions-$1"
   echo "$4" >"$STUBS/diagnosis"
+  echo failed >"$STUBS/state"
   "./escalate-$1" --protocol package-conflict updates "The overnight build failed." "Fix it carefully."
 }
 
 until_posted() {
   local _
-  for _ in $(seq 60); do
+  for _ in $(seq 120); do
     if grep -q "$1" "$STUBS/posts" 2>/dev/null; then
       return 0
     fi
@@ -72,6 +78,20 @@ until_posted "The agent took over"
 kill "$running"
 ./escalate-dismissed --protocol package-conflict updates "The overnight build failed." "Fix it carefully."
 [ "$(find state-dismissed/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)" = $((sessions_before + 1)) ] || fail "a dismissed question kept suppressing reports"
+
+git init --quiet --bare upstream
+git clone --quiet upstream seed 2>/dev/null
+git -C seed commit --quiet --allow-empty -m "Break it"
+git -C seed push --quiet origin main
+git clone --quiet upstream repository
+start repaired "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" package-conflict
+git clone --quiet upstream "$STUBS/merges"
+./sessions-repaired &
+running=$!
+until_posted "The retry succeeded"
+kill "$running"
+grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the merged repair was not retried"
+grep -qF "Fix it carefully." "$STUBS/agent.in" || fail "the repair agent lost the host's instructions"
 
 start outdated "$OUTDATED_ESCALATE" "$OUTDATED_SESSIONS" reboot-required
 ./sessions-outdated &

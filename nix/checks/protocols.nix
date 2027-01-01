@@ -14,26 +14,35 @@ let
             nixpkgs.pkgs = pkgs;
             system.stateVersion = "26.11";
             kintsugi.needs.updates.experience = "Updates arrive by themselves";
+            systemd.services = {
+              build.script = "true";
+              upgrade.script = "true";
+            };
             services.kintsugi = {
               enable = true;
               user = "repair";
-              agent.command = "${stub "agent"}";
+              agent = {
+                command = "${stub "agent"}";
+                diagnose = "${stub "diagnose"}";
+              };
               notify.command = "${stub "notify"}";
               instructions = "HOST INSTRUCTIONS";
               protocols.package-conflict = {
                 approved = if approve then config.services.kintsugi.protocols.package-conflict.version else "older";
-                diagnose = "${stub "diagnose"}";
-                evidence = "${stub "evidence"}";
-                status = "${stub "status"}";
-                head = "${stub "head"}";
-                contains = "${stub "contains"}";
-                retry = "${stub "retry"}";
+                need = "updates";
+                units = [
+                  "build"
+                  "upgrade"
+                ];
+                repository = "/build/repository";
+                instructions = "Fix it carefully.";
               };
             };
           }
         )
       ];
     }).config;
+  stubs = pkgs.linkFarm "protocol-stubs" (lib.genAttrs [ "systemctl" "journalctl" ] stub);
   scripts = config: {
     escalate = lib.getExe config.services.kintsugi.package;
     sessions = config.systemd.services.kintsugi-repair-sessions.serviceConfig.ExecStart;
@@ -44,7 +53,11 @@ in
 assert !(lib.any (lib.hasInfix "package-conflict protocol") approved.warnings);
 assert lib.any (lib.hasInfix "package-conflict protocol") outdated.warnings;
 pkgs.runCommandLocal "kintsugi-protocols" {
-  nativeBuildInputs = [ pkgs.jq ];
+  nativeBuildInputs = [
+    pkgs.git
+    pkgs.jq
+  ];
+  PROGRAM_STUBS = stubs;
   APPROVED_ESCALATE = (scripts approved).escalate;
   APPROVED_SESSIONS = (scripts approved).sessions;
   OUTDATED_ESCALATE = (scripts outdated).escalate;

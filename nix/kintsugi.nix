@@ -364,20 +364,26 @@ let
   packageConflict = cfg.protocols.package-conflict;
   packageConflictApproved =
     packageConflict != null && packageConflict.approved == packageConflict.version;
+  packageConflictRetry = "kintsugi-package-conflict-retry";
   packageConflictCommand = pkgs.writeShellApplication {
     name = "kintsugi-package-conflict";
     inherit excludeShellChecks;
     runtimeEnv = {
       AGENT_COMMAND = cfg.agent.command;
       NOTIFY_COMMAND = cfg.notify.command;
-      DIAGNOSE_COMMAND = packageConflict.diagnose;
-      EVIDENCE_COMMAND = packageConflict.evidence;
-      STATUS_COMMAND = packageConflict.status;
-      HEAD_COMMAND = packageConflict.head;
-      CONTAINS_COMMAND = packageConflict.contains;
-      RETRY_COMMAND = packageConflict.retry;
+      DIAGNOSE_COMMAND = cfg.agent.diagnose;
+      UNITS = toString packageConflict.units;
+      REPOSITORY = packageConflict.repository;
+      BRANCH = packageConflict.branch;
+      RETRY_UNIT = "${packageConflictRetry}.service";
     };
     text = ''
+      PATH=$PATH:${
+        lib.makeBinPath [
+          pkgs.git
+          pkgs.systemd
+        ]
+      }
       exec ${lib.getExe protocolPackages.package-conflict} "$@"
     '';
   };
@@ -386,13 +392,6 @@ let
       package-conflict = lib.getExe packageConflictCommand;
     }
   );
-  commandOption =
-    description:
-    mkOption {
-      type = types.str;
-      inherit description;
-    };
-
   prometheusPort = config.services.prometheus.port or 9090;
   prometheusEnabled = config.services.prometheus.enable or false;
 
@@ -433,6 +432,11 @@ in
         example = "/run/current-system/sw/bin/repair-agent";
         description = "Program that runs one repair turn. It receives the session id as its first argument and the message on stdin, and prints its summary on stdout. A non-zero exit is recorded as a failed run.";
       };
+      diagnose = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Program that answers one question without tools or a session, which protocols need. It receives the question on stdin and prints the answer on stdout.";
+      };
       directory = mkOption {
         type = types.str;
         default = "/";
@@ -467,7 +471,7 @@ in
 
     protocols.package-conflict = mkOption {
       default = null;
-      description = "The protocol for package conflicts that stop a build or upgrade. Reports sent with `escalate --protocol package-conflict` follow it once its version is approved, and go to the agent without it until then.";
+      description = "The protocol for package conflicts that stop a build or upgrade. A failure of its units follows it once its version is approved, and goes to the agent without it until then.";
       type = types.nullOr (
         types.submodule {
           options = {
@@ -483,12 +487,33 @@ in
               default = null;
               description = "The version a person approved after `kintsugi-package-conflict replay` passed. Any change to the code, prompts or scenarios needs a new approval.";
             };
-            diagnose = commandOption "Program that answers one question without tools or a session. It receives the question on stdin and prints the answer on stdout.";
-            evidence = commandOption "Program that prints the logs of the failed build or upgrade.";
-            status = commandOption "Program that prints `healthy`, `running` or `failed` for the builds and upgrades together.";
-            head = commandOption "Program that prints the full commit id the next build would use.";
-            contains = commandOption "Program that prints `yes` when its first argument, a revision, is contained in its second argument, the upstream revision, and `no` otherwise.";
-            retry = commandOption "Program that requests a new build and upgrade of the commit id in its first argument, without waiting for it.";
+            need = mkOption {
+              type = types.str;
+              description = "The declared need a failure of these units threatens.";
+            };
+            units = mkOption {
+              type = types.nonEmptyListOf types.str;
+              example = [
+                "nightly-build"
+                "nixos-upgrade"
+              ];
+              description = "Names, without `.service`, of the services that build and upgrade from the repository. When one fails, the protocol starts. A retry runs them all again in this order and stops at the first failure, so each must use the newest revision of the branch by itself.";
+            };
+            repository = mkOption {
+              type = types.str;
+              example = "/etc/nixos";
+              description = "A clone of the repository the units build from, which the Kintsugi user may fetch in. Only its remote-tracking branch is updated.";
+            };
+            branch = mkOption {
+              type = types.str;
+              default = "main";
+              description = "The branch of the remote `origin` the units build from.";
+            };
+            instructions = mkOption {
+              type = types.str;
+              default = "";
+              description = "How a repair is delivered and checked in this repository, for the repair agent.";
+            };
           };
         }
       );
@@ -564,6 +589,24 @@ in
           assertion = !(cfg.enable && hasWatching && !prometheusEnabled);
           message = "Kintsugi is enabled and needs declare alerts or objectives, but Prometheus is not enabled on this host. Enable `services.prometheus.enable` or remove the watched needs.";
         }
+      ]
+      ++ lib.optionals (cfg.enable && packageConflict != null) [
+        {
+          assertion = cfg.agent.diagnose != null;
+          message = "Kintsugi's package-conflict protocol needs `services.kintsugi.agent.diagnose`.";
+        }
+        {
+          assertion = lib.elem packageConflict.need needNames;
+          message = "Kintsugi's package-conflict protocol names the need `${packageConflict.need}`, which no `kintsugi.needs` entry declares.";
+        }
+        {
+          assertion = lib.all (
+            unit:
+            config.systemd.services.${unit}.serviceConfig ? ExecStart
+            || config.systemd.services.${unit}.script != ""
+          ) packageConflict.units;
+          message = "Kintsugi's package-conflict protocol watches a unit that no service defines: ${lib.concatStringsSep ", " packageConflict.units}.";
+        }
       ];
 
       warnings =
@@ -618,6 +661,63 @@ in
 
     (lib.mkIf (cfg.enable && packageConflict != null) {
       environment.systemPackages = [ packageConflictCommand ];
+
+      security.polkit = {
+        enable = true;
+        extraConfig = ''
+          polkit.addRule(function(action, subject) {
+            if (action.id == "org.freedesktop.systemd1.manage-units" &&
+                action.lookup("unit") == "${packageConflictRetry}.service" &&
+                action.lookup("verb") == "start" &&
+                subject.user == ${builtins.toJSON cfg.user}) {
+              return polkit.Result.YES;
+            }
+          });
+        '';
+      };
+
+      systemd.services =
+        lib.genAttrs packageConflict.units (_: {
+          onFailure = [ "kintsugi-package-conflict@%n.service" ];
+        })
+        // {
+          "kintsugi-package-conflict@" = {
+            description = "Start the package-conflict protocol for %i";
+            restartIfChanged = false;
+            unitConfig.X-StopOnRemoval = false;
+            path = servicePath;
+            serviceConfig = {
+              Type = "oneshot";
+              User = cfg.user;
+              StateDirectory = "kintsugi";
+              TimeoutStartSec = "15min";
+            };
+            scriptArgs = "%i";
+            script = ''
+              ${lib.getExe escalate} --protocol package-conflict ${lib.escapeShellArg packageConflict.need} "$1 failed." ${
+                lib.escapeShellArg (
+                  packageConflict.instructions
+                  + lib.optionalString (!packageConflictApproved) ''
+
+                    Its logs are in: journalctl ${
+                      lib.concatMapStringsSep " " (unit: "-u ${unit}") packageConflict.units
+                    }
+                    Once a fix is merged, build and upgrade again with: systemctl start --no-block ${packageConflictRetry}
+                  ''
+                )
+              }
+            '';
+          };
+          ${packageConflictRetry} = {
+            description = "Build and upgrade again after a package conflict";
+            restartIfChanged = false;
+            unitConfig.X-StopOnRemoval = false;
+            serviceConfig.Type = "oneshot";
+            script = lib.concatMapStrings (unit: ''
+              systemctl start ${lib.escapeShellArg "${unit}.service"} || exit 0
+            '') packageConflict.units;
+          };
+        };
     })
 
     (lib.mkIf cfg.enable {

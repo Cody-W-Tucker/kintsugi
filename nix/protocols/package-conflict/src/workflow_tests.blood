@@ -64,6 +64,9 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
         })
     }
     fn contains(revision: str, head: str) -> bool {
+        if revision == head {
+            return true
+        }
         let pair = "$revision $head"
         let entries = std.sync.Shared.with_mutex<State, Vec<str>>(state, |mut st: State| -> Vec<str> {
             st.script.contained.clone()
@@ -75,7 +78,7 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
         }
         false
     }
-    fn retry(revision: str) { note(state, "retry $revision") }
+    fn retry() { note(state, "retry") }
     fn ask(title: str, _details: str) { note(state, "ask $title") }
     fn pause() {}
     fn calls() -> str {
@@ -92,15 +95,15 @@ priv fn performed(move script: Script) -> str fails { package_conflict.Trouble }
 }
 
 test "a merged repair is retried" {
-    assert performed(Script { statuses: [.Failed, .Running, .Healthy] })? == "diagnose, repair, retry $NEW"
+    assert performed(Script { statuses: [.Failed, .Running, .Healthy] })? == "diagnose, repair, retry"
 }
 
 test "a failed retry goes to the person instead of another repair" {
-    assert performed(Script { statuses: [.Failed] })? == "diagnose, repair, retry $NEW, ask The package repair needs you: The retry failed."
+    assert performed(Script { statuses: [.Failed] })? == "diagnose, repair, retry, ask The package repair needs you: The retry failed."
 }
 
 test "a retry that never ends goes to the person" {
-    assert performed(Script { statuses: [.Failed, .Running] })? == "diagnose, repair, retry $NEW, ask The package repair needs you: The retry did not finish in time."
+    assert performed(Script { statuses: [.Failed, .Running] })? == "diagnose, repair, retry, ask The package repair needs you: The retry did not finish in time."
 }
 
 test "a recovered system starts no agent" {
@@ -112,8 +115,8 @@ test "reboots and unwell services are left to their owners" {
     assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: service-degraded" })? == "diagnose"
 }
 
-test "a temporary failure retries the same revision without a repair" {
-    assert performed(Script { statuses: [.Failed, .Healthy], diagnosis: "DIAGNOSIS: transient" })? == "diagnose, retry $OLD"
+test "a temporary failure is retried without a repair" {
+    assert performed(Script { statuses: [.Failed, .Healthy], diagnosis: "DIAGNOSIS: transient" })? == "diagnose, retry"
 }
 
 test "an unclear or invented diagnosis goes to the person" {
@@ -130,8 +133,8 @@ test "a blocked repair is never retried" {
     assert performed(Script { statuses: [.Failed], repair: "All done!" })? == asked
 }
 
-test "a merge contained in a newer upstream is retried at upstream" {
-    assert performed(Script { statuses: [.Failed, .Running, .Healthy], heads: [OLD, THIRD], contained: ["$NEW $THIRD"] })? == "diagnose, repair, retry $THIRD"
+test "a merge contained in a newer upstream is retried" {
+    assert performed(Script { statuses: [.Failed, .Running, .Healthy], heads: [OLD, THIRD], contained: ["$NEW $THIRD"] })? == "diagnose, repair, retry"
 }
 
 test "a merge upstream already had is never retried" {
@@ -139,8 +142,8 @@ test "a merge upstream already had is never retried" {
 }
 
 test "a merge upstream does not confirm is never retried" {
-    assert performed(Script { statuses: [.Failed], heads: [OLD] , repair: "MERGED: $OLD" })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge, but upstream did not change."
-    assert performed(Script { statuses: [.Failed], heads: [OLD] })? == "diagnose, repair, ask The package repair needs you: The merged repair is not the current upstream revision."
+    assert performed(Script { statuses: [.Failed], heads: [OLD] , repair: "MERGED: $OLD" })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
+    assert performed(Script { statuses: [.Failed], heads: [OLD] })? == "diagnose, repair, ask The package repair needs you: The merged repair is not upstream."
 }
 
 test "a malformed upstream revision stops the protocol" {
