@@ -71,7 +71,7 @@
             inherit kintsugi;
             turn-check = inputs.kiwari.packages.${system}.turn-check;
             skills = inputs.kiwari.packages.${system}.kiwari;
-            kin = kin { inherit pkgs; };
+            kin = kin { inherit pkgs kintsugi; };
             package-conflict = (protocols { inherit pkgs kintsugi; }).package-conflict;
           };
 
