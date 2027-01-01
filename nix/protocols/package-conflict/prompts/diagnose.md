@@ -10,7 +10,9 @@ Choose the one that explains the failure:
 - `service-degraded`: the system was built and activated, and a service on it is unwell for a reason a reboot would not fix.
 - `unclear`: none of these is supported by the evidence, or the machine itself has a problem, such as a full disk or too little memory.
 
-If a configuration change is needed anywhere, `package-conflict` wins over the others.
+First settle whether evaluating or building failed for any system.
+If one did because of the configuration, the answer is `package-conflict`, whatever else is wrong.
+If every system was built, the answer is never `package-conflict`, even when a service would need a different version or a configuration change to recover.
 When you would have to guess, answer `unclear`. A person looks at those.
 
 Explain your choice in one to three plain sentences and quote the decisive log line.
