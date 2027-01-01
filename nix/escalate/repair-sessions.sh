@@ -79,7 +79,7 @@ run_agent() {
   fi
   headline=${text%%$'\n'*}
   headline=${headline%%. *}
-  if summary=$(cd "$AGENT_DIRECTORY" && export BOARD_SESSION="$session" && export BOARD_FROM=agent && printf '%s' "$text" | timeout "$limit" "${command[@]}"); then
+  if summary=$(subject=$(cat "$session/subject" 2>/dev/null || true) && export KINTSUGI_SUBJECT="$subject" && cd "$AGENT_DIRECTORY" && export BOARD_SESSION="$session" && export BOARD_FROM=agent && printf '%s' "$text" | timeout "$limit" "${command[@]}"); then
     summary=${summary:-The agent finished without a summary.}
   else
     agent_stopped=1

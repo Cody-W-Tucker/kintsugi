@@ -96,6 +96,43 @@ kill "$running"
 grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the merged repair was not retried"
 grep -qF "Fix it carefully." "$STUBS/agent.in" || fail "the repair agent lost the host's instructions"
 
+report_update() {
+  printf '%s\n' "$REPORT_SCRIPT" | sed "s|/nix/store/[^ ]*/bin/escalate|$PWD/escalate-$1|" >"report-$1"
+  bash "report-$1" "$2"
+}
+
+start undated "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" unclear
+rm -rf "state-undated/repair-sessions"
+printf 'inactive\n' >"$STUBS/state-build"
+git clone --quiet upstream "$STUBS/merges"
+echo workaround >"$STUBS/fix"
+report_update undated inputs@own.service
+report_update undated inputs@own.service
+report_update undated inputs@upstream.service
+[ "$(find state-undated/repair-sessions -name protocol | wc -l)" = 2 ] || fail "each failed update did not get exactly one repair"
+rm -rf "$(dirname "$(grep -lx "inputs@upstream.service" state-undated/repair-sessions/*/subject)")"
+./sessions-undated &
+running=$!
+until_posted "without a dated entry"
+kill "$running"
+wait "$running" || true
+[ ! -e "$STUBS/diagnose.in" ] || fail "a failed update was diagnosed instead of finished"
+[ ! -e "$STUBS/retried" ] || fail "an undated workaround was retried"
+grep -qF "Continue the unfinished branch." "$STUBS/agent.in" || fail "the agent was not told where the update is"
+
+start dated "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" unclear
+rm -rf "state-dated/repair-sessions"
+printf 'inactive\n' >"$STUBS/state-build"
+git clone --quiet upstream "$STUBS/merges"
+echo workaround >"$STUBS/fix"
+touch "$STUBS/date-it"
+report_update dated inputs@own.service
+./sessions-dated &
+running=$!
+until_posted "The retry succeeded"
+kill "$running"
+grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the finished update was not built"
+
 start never-started "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
 echo failed >"$STUBS/retry-outcome"
 ./sessions-never-started &

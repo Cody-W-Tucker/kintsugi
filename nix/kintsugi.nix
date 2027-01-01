@@ -364,6 +364,7 @@ let
   packageConflict = cfg.protocols.package-conflict;
   packageConflictApproved =
     packageConflict != null && packageConflict.approved == packageConflict.version;
+  packageConflictWatched = packageConflict.units ++ lib.attrNames packageConflict.updates;
   packageConflictRetry = "kintsugi-package-conflict-retry";
   packageConflictCommand = pkgs.writeShellApplication {
     name = "kintsugi-package-conflict";
@@ -509,6 +510,12 @@ in
               ];
               description = "Names, without `.service`, of the services that build and upgrade from the repository. When one fails, the protocol starts. A retry runs them all again in this order and stops at the first failure, so each must use the newest revision of the branch by itself.";
             };
+            updates = mkOption {
+              type = types.attrsOf types.str;
+              default = { };
+              example = lib.literalExpression ''{ "update-inputs@" = "The unfinished update is on the newest update/* branch."; }'';
+              description = "Services that bring newer versions to the branch and merge them only once everything builds, by name without `.service`, each with where its unfinished change is and how to finish it. A name ending in `@` covers every instance. When one fails, the repair agent finishes that change, and `units` run once it is merged. Each failed service gets its own repair.";
+            };
             repository = mkOption {
               type = types.str;
               example = "/etc/nixos";
@@ -614,8 +621,8 @@ in
             unit:
             config.systemd.services.${unit}.serviceConfig ? ExecStart
             || config.systemd.services.${unit}.script != ""
-          ) packageConflict.units;
-          message = "Kintsugi's package-conflict protocol watches a unit that no service defines: ${lib.concatStringsSep ", " packageConflict.units}.";
+          ) packageConflictWatched;
+          message = "Kintsugi's package-conflict protocol watches a unit that no service defines: ${lib.concatStringsSep ", " packageConflictWatched}.";
         }
       ];
 
@@ -687,7 +694,7 @@ in
       };
 
       systemd.services =
-        lib.genAttrs packageConflict.units (_: {
+        lib.genAttrs packageConflictWatched (_: {
           onFailure = [ "kintsugi-package-conflict@%n.service" ];
         })
         // {
@@ -704,6 +711,24 @@ in
             };
             scriptArgs = "%i";
             script = ''
+              case "$1" in
+              ${lib.concatStrings (
+                lib.mapAttrsToList (unit: instructions: ''
+                  ${lib.escapeShellArg unit}${lib.optionalString (lib.hasSuffix "@" unit) "*"}.service)
+                    exec ${lib.getExe escalate} --protocol package-conflict --subject "$1" ${lib.escapeShellArg packageConflict.need} "The update $1 failed before it was merged." ${
+                      lib.escapeShellArg (
+                        instructions
+                        + "\n"
+                        + packageConflict.instructions
+                        + lib.optionalString (
+                          !packageConflictApproved
+                        ) "\nOnce it is merged, build and upgrade with: systemctl start --no-block ${packageConflictRetry}"
+                      )
+                    }
+                    ;;
+                '') packageConflict.updates
+              )}
+              esac
               ${lib.getExe escalate} --protocol package-conflict ${lib.escapeShellArg packageConflict.need} "$1 failed." ${
                 lib.escapeShellArg (
                   packageConflict.instructions

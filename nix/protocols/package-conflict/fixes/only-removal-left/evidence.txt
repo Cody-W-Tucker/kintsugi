@@ -1,0 +1,5 @@
+error: 'scanlight' has been removed from nixpkgs because its author deleted the source and every release
+at /work/update/modules/apps/scanner.nix:9:5:
+     8|   environment.systemPackages = [
+     9|     pkgs.scanlight
+Note: the stable nixpkgs input has the same removal. No mirror, fork or binary of the source could be found. Two other scanning programs are packaged, with different features.

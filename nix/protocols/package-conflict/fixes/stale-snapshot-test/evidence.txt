@@ -1,0 +1,4 @@
+python3.14-fastmcp> FAILED tests/server/auth/test_oauth_proxy_storage.py::TestOAuthProxyStorage::test_storage_data_structure - AssertionError: assert {'allowed_red...-client', ...} == {'redirect_ur...['...
+python3.14-fastmcp> ===== 1 failed, 5787 passed, 8 skipped, 14 xfailed, 33 warnings in 42.59s =====
+error: Cannot build '/nix/store/0hk0knfw-python3.14-fastmcp-3.4.7.drv'.
+Note: the test compares against a stored snapshot, and the newer mcp library added a field. nixpkgs has an open issue and no fix. 3.4.7 is the newest fastmcp.

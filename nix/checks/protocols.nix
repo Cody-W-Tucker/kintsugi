@@ -17,6 +17,7 @@ let
             systemd.services = {
               build.script = "true";
               upgrade.script = "true";
+              "inputs@".script = "true";
             };
             services.kintsugi = {
               enable = true;
@@ -34,6 +35,7 @@ let
                   "build"
                   "upgrade"
                 ];
+                updates."inputs@" = "Continue the unfinished branch.";
                 repository = "/build/repository";
                 instructions = "Fix it carefully.";
               };
@@ -64,6 +66,7 @@ pkgs.runCommandLocal "kintsugi-protocols" {
   PROGRAM_STUBS = stubs;
   APPROVED_ESCALATE = (scripts approved).escalate;
   APPROVED_SESSIONS = (scripts approved).sessions;
+  REPORT_SCRIPT = approved.systemd.services."kintsugi-package-conflict@".script;
   OUTDATED_ESCALATE = (scripts outdated).escalate;
   OUTDATED_SESSIONS = (scripts outdated).sessions;
   RETRY_SCRIPT = (scripts approved).retry;

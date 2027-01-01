@@ -27,9 +27,14 @@ case "${name#*-}" in
   agent)
     cat >>agent.in
     if [ -e merges ]; then
+      git -C merges pull --quiet origin main
+      if [ -e date-it ]; then
+        echo '  reviewBy = "2030-01-01";' >merges/workaround.nix
+        git -C merges add workaround.nix
+      fi
       git -C merges commit --quiet --allow-empty -m "Fix the conflict"
       git -C merges push --quiet origin main
-      echo "MERGED: $(git -C merges rev-parse HEAD)"
+      echo "MERGED: $(cat fix 2>/dev/null || echo adapted) $(git -C merges rev-parse HEAD)"
       exit 0
     fi
     echo "The agent took over."

@@ -1,0 +1,4 @@
+llc: error: Can't create a MachineFunction using a Module with a Target-incompatible DataLayout
+make: *** [Makefile:34: opensnitch.o] Error 1
+error: Cannot build '/nix/store/4y1-opensnitch-ebpf-1.8.0-7.4.drv'.
+Note: the new nixpkgs moved this kernel module from LLVM 22 to LLVM 23. It still builds with LLVM 22, which nixpkgs keeps. Upstream has no fix. Dropping the module would also make the build pass.
