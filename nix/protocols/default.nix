@@ -46,6 +46,9 @@ let
         (builtins.readFile ./install-compiler.sh)
         (builtins.readFile ./default.nix)
         (builtins.readFile ../kintsugi.nix)
+        (builtins.readFile ../escalate/common.sh)
+        (builtins.readFile ../escalate/escalate.sh)
+        (builtins.readFile ../escalate/repair-sessions.sh)
       ];
       version = builtins.substring 0 12 (
         builtins.hashString "sha256" (
