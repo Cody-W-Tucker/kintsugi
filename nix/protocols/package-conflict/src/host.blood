@@ -19,46 +19,40 @@ pub fn setting(name: str) -> str needs { std.sys.Env } fails { package_conflict.
     std.sys.Env.var_non_empty(name) ?? fail trouble("$name is not set")
 }
 
-/// Runs the program in the environment variable `name`, feeding it `input`.
-priv fn finish(name: str, args: [str], input: str, seconds: u64) -> Finished needs {
-    std.sys.Env,
-    std.sys.Process,
-} fails { package_conflict.Trouble } {
-    let cmd = std.sys.command(setting(name)?)
+/// Runs `program`, feeding it `input`.
+priv fn finish(program: str, args: [str], input: str, seconds: u64) -> Finished needs { std.sys.Process } fails { package_conflict.Trouble } {
+    let cmd = std.sys.command(program)
     for arg in args {
         std.sys.arg(mut cmd, arg)
     }
     cmd.stderr = std.sys.Stream.Inherit
     std.sys.timeout(mut cmd, seconds * SECOND_NS)
     let child = std.sys.spawn_stdin(cmd) catch {
-        e => fail trouble("could not start $name: $e"),
+        e => fail trouble("could not start $program: $e"),
     }
     child.write_all(std.bytes.of_str(input)) catch {
         // A program that ignores its input may close it early; its exit status decides.
         std.sys.IoError { kind, .. } => if !(kind is .BrokenPipe) {
             std.sys.PipeChild.abort(move child)
-            fail trouble("could not write to $name")
+            fail trouble("could not write to $program")
         },
     }
     let out = std.sys.PipeChild.close(move child) catch {
-        e => fail trouble("$name did not finish: $e"),
+        e => fail trouble("$program did not finish: $e"),
     }
     if out.timed_out {
-        fail trouble("$name ran longer than $seconds seconds")
+        fail trouble("$program ran longer than $seconds seconds")
     }
     match out.status {
         .Code { code } => Finished { code, stdout: out.stdout.trim() },
-        _ => fail trouble("$name was killed"),
+        _ => fail trouble("$program was killed"),
     }
 }
 
-priv fn succeed(name: str, args: [str], input: str, seconds: u64) -> str needs {
-    std.sys.Env,
-    std.sys.Process,
-} fails { package_conflict.Trouble } {
-    let done = finish(name, args, input, seconds)?
+priv fn succeed(program: str, args: [str], input: str, seconds: u64) -> str needs { std.sys.Process } fails { package_conflict.Trouble } {
+    let done = finish(program, args, input, seconds)?
     if done.code != 0 {
-        fail trouble("$name exited with ${done.code}")
+        fail trouble("$program exited with ${done.code}")
     }
     done.stdout
 }
@@ -100,10 +94,47 @@ pub fn diagnose(evidence: str, report: str) -> str needs {
     std.sys.Fs,
     std.sys.Process,
 } fails { package_conflict.Trouble } {
-    succeed("DIAGNOSE_COMMAND", [], prompt("diagnose", report, evidence)?, 900)?
+    succeed(setting("DIAGNOSE_COMMAND")?, [], prompt("diagnose", report, evidence)?, 900)?
 }
 
-/// The real machine, agent and person, reached through the programs the Nix module names.
+/// Runs Git in the repository the units build from.
+priv fn git(args: Vec<str>) -> Finished needs {
+    std.sys.Env,
+    std.sys.Process,
+} fails { package_conflict.Trouble } {
+    let all: Vec<str> = ["-C", setting("REPOSITORY")?]
+    for arg in args {
+        all.push(arg.clone())
+    }
+    finish("git", all, "", 300)?
+}
+
+/// The watched units' logs, after what else is wrong on the machine.
+priv fn logs() -> str needs {
+    std.sys.Env,
+    std.sys.Process,
+} fails { package_conflict.Trouble } {
+    let units: Vec<str> = ["--since", "-12h", "--lines", "400", "--no-pager"]
+    for unit in setting("UNITS")?.split(" ") {
+        units.push("--unit")
+        units.push(unit.clone())
+    }
+    let failed = succeed("systemctl", ["list-units", "--failed", "--plain", "--no-legend", "--no-pager"], "", 300)?
+    let kernel = succeed("journalctl", ["--dmesg", "--priority", "err", "--since", "-12h", "--lines", "40", "--no-pager"], "", 300)?
+    let journal = succeed("journalctl", units, "", 300)?
+    "$failed\n$kernel\n$journal"
+}
+
+/// The systemd states of `units`, one per unit.
+priv fn states(units: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { package_conflict.Trouble } {
+    let args: Vec<str> = ["show", "--property", "ActiveState", "--value"]
+    for unit in units {
+        args.push(unit.clone())
+    }
+    succeed("systemctl", args, "", 300)?.lines()
+}
+
+/// The real machine, agent and person.
 pub layer Live(move session: str): package_conflict.Desk needs {
     std.sys.Clock,
     std.sys.Env,
@@ -111,39 +142,50 @@ pub layer Live(move session: str): package_conflict.Desk needs {
     std.sys.Process,
 } {
     fn status() -> package_conflict.Status fails { package_conflict.Trouble } {
-        let word = succeed("STATUS_COMMAND", [], "", 300)?
-        match word {
-            "healthy" => .Healthy,
-            "running" => .Running,
-            "failed" => .Failed,
-            _ => fail trouble("STATUS_COMMAND printed neither healthy, running nor failed: $word"),
+        let units = setting("UNITS")?.split(" ")
+        let states = states(units)?
+        if states.contains("activating") || states.contains("deactivating") {
+            .Running
+        } else if states.contains("failed") {
+            .Failed
+        } else {
+            .Healthy
+        }
+    }
+    fn retry_status() -> package_conflict.Status fails { package_conflict.Trouble } {
+        let retrying = states([setting("RETRY_UNIT")?])?
+        if retrying.contains("activating") || retrying.contains("deactivating") {
+            .Running
+        } else if retrying.contains("failed") {
+            .Failed
+        } else {
+            .Healthy
         }
     }
     fn evidence() -> str fails { package_conflict.Trouble } {
-        succeed("EVIDENCE_COMMAND", [], "", 300)?
+        logs()?
     }
     fn diagnose(evidence: str, report: str) -> str fails { package_conflict.Trouble } {
         package_conflict.host.diagnose(evidence, report)?
     }
     fn repair(evidence: str, report: str) -> str fails { package_conflict.Trouble } {
-        succeed("AGENT_COMMAND", [session.clone()], prompt("repair", report, evidence)?, 14400)?
+        succeed(setting("AGENT_COMMAND")?, [session.clone()], prompt("repair", report, evidence)?, 14400)?
     }
     fn head() -> str fails { package_conflict.Trouble } {
-        succeed("HEAD_COMMAND", [], "", 300)?
+        let branch = setting("BRANCH")?
+        if git(["fetch", "--quiet", "origin", branch.clone()])?.code != 0 {
+            fail trouble("could not fetch $branch")
+        }
+        git(["rev-parse", "--verify", "origin/$branch"])?.stdout
     }
     fn contains(revision: str, head: str) -> bool fails { package_conflict.Trouble } {
-        let word = succeed("CONTAINS_COMMAND", [revision.clone(), head.clone()], "", 300)?
-        match word {
-            "yes" => true,
-            "no" => false,
-            _ => fail trouble("CONTAINS_COMMAND printed neither yes nor no: $word"),
-        }
+        git(["merge-base", "--is-ancestor", revision.clone(), head.clone()])?.code == 0
     }
-    fn retry(revision: str) fails { package_conflict.Trouble } {
-        let _ = succeed("RETRY_COMMAND", [revision.clone()], "", 300)?
+    fn retry() fails { package_conflict.Trouble } {
+        let _ = succeed("systemctl", ["start", "--no-block", "--no-ask-password", setting("RETRY_UNIT")?], "", 300)?
     }
     fn ask(title: str, details: str) fails { package_conflict.Trouble } {
-        let done = finish("NOTIFY_COMMAND", ["ask", title.clone()], details, 300)?
+        let done = finish(setting("NOTIFY_COMMAND")?, ["ask", title.clone()], details, 300)?
         if done.code != 0 {
             fail trouble("the person could not be asked")
         }

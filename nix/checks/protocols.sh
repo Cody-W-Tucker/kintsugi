@@ -7,6 +7,11 @@ fail() {
   exit 1
 }
 
+export PATH=$PROGRAM_STUBS:$PATH HOME=$PWD
+git config --global user.name check
+git config --global user.email check@example.invalid
+git config --global init.defaultBranch main
+
 start() {
   STUBS=$PWD/$1
   export STUBS POLL_SECONDS=1
@@ -15,12 +20,16 @@ start() {
   sed "s|/var/lib/kintsugi|$PWD/state-$1|g" "$3" >"sessions-$1"
   chmod +x "escalate-$1" "sessions-$1"
   echo "$4" >"$STUBS/diagnosis"
+  printf 'failed\n' >"$STUBS/state-build"
+  printf 'inactive\n' >"$STUBS/state-upgrade"
+  printf 'inactive\n' >"$STUBS/state-kintsugi-package-conflict-retry.service"
   "./escalate-$1" --protocol package-conflict updates "The overnight build failed." "Fix it carefully."
 }
 
 until_posted() {
-  local _
-  for _ in $(seq 60); do
+  local _ limit
+  limit=${2:-120}
+  for _ in $(seq "$limit"); do
     if grep -q "$1" "$STUBS/posts" 2>/dev/null; then
       return 0
     fi
@@ -72,6 +81,78 @@ until_posted "The agent took over"
 kill "$running"
 ./escalate-dismissed --protocol package-conflict updates "The overnight build failed." "Fix it carefully."
 [ "$(find state-dismissed/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)" = $((sessions_before + 1)) ] || fail "a dismissed question kept suppressing reports"
+
+git init --quiet --bare upstream
+git clone --quiet upstream seed 2>/dev/null
+git -C seed commit --quiet --allow-empty -m "Break it"
+git -C seed push --quiet origin main
+git clone --quiet upstream repository
+start repaired "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" package-conflict
+git clone --quiet upstream "$STUBS/merges"
+./sessions-repaired &
+running=$!
+until_posted "The retry succeeded"
+kill "$running"
+grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the merged repair was not retried"
+grep -qF "Fix it carefully." "$STUBS/agent.in" || fail "the repair agent lost the host's instructions"
+
+start never-started "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+echo failed >"$STUBS/retry-outcome"
+./sessions-never-started &
+running=$!
+until_posted "The retry failed."
+kill "$running"
+grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the retry was not started"
+if grep -q "retry succeeded" "$STUBS/posts"; then
+  fail "a retry that never started a unit was reported as succeeded"
+fi
+
+start activating "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+echo activating >"$STUBS/retry-outcome"
+./sessions-activating &
+running=$!
+until_posted "The retry succeeded" 180
+kill "$running"
+grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the retry was not started"
+
+start stale-retry "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+printf 'inactive\n' >"$STUBS/state-build"
+printf 'failed\n' >"$STUBS/state-kintsugi-package-conflict-retry.service"
+./sessions-stale-retry &
+running=$!
+until_posted "in order again"
+kill "$running"
+[ ! -e "$STUBS/diagnose.in" ] || fail "a stale failed retry diagnosed a healthy system"
+
+fresh_retry_stubs() {
+  STUBS=$PWD/$1
+  export STUBS
+  mkdir -p "$STUBS"
+}
+
+fresh_retry_stubs retry-script-never-started
+printf '1\n' >"$STUBS/start-exit-upgrade.service"
+printf 'inactive\n' >"$STUBS/start-state-upgrade.service"
+if "$RETRY_SCRIPT"; then
+  fail "the retry script succeeded when a later unit never started"
+fi
+[ "$(grep -c '' "$STUBS/started")" = 2 ] || fail "the retry script did not start both units"
+[ "$(head -n 1 "$STUBS/started")" = build.service ] || fail "the retry script started units out of order"
+[ "$(tail -n 1 "$STUBS/started")" = upgrade.service ] || fail "the retry script did not reach the later unit"
+
+fresh_retry_stubs retry-script-ran-and-failed
+printf '1\n' >"$STUBS/start-exit-build.service"
+printf 'failed\n' >"$STUBS/start-state-build.service"
+if ! "$RETRY_SCRIPT"; then
+  fail "the retry script failed when a unit ran and failed"
+fi
+[ "$(grep -c '' "$STUBS/started")" = 1 ] || fail "the retry script did not stop at the first failure"
+
+fresh_retry_stubs retry-script-all-succeed
+if ! "$RETRY_SCRIPT"; then
+  fail "the retry script failed when every unit succeeded"
+fi
+[ "$(grep -c '' "$STUBS/started")" = 2 ] || fail "the retry script did not start both units"
 
 start outdated "$OUTDATED_ESCALATE" "$OUTDATED_SESSIONS" reboot-required
 ./sessions-outdated &

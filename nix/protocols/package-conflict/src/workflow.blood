@@ -32,6 +32,7 @@ pub struct Trouble {
 /// Everything the protocol may do. The workflow reaches the machine and the agent only through this.
 pub service Desk {
     fn status() -> Status fails { Trouble };
+    fn retry_status() -> Status fails { Trouble };
     fn evidence() -> str fails { Trouble };
     fn diagnose(evidence: str, report: str) -> str fails { Trouble };
     fn repair(evidence: str, report: str) -> str fails { Trouble };
@@ -39,7 +40,8 @@ pub service Desk {
     fn head() -> str fails { Trouble };
     /// Whether `head` contains `revision`.
     fn contains(revision: str, head: str) -> bool fails { Trouble };
-    fn retry(revision: str) fails { Trouble };
+    /// Builds and upgrades again from the newest upstream revision.
+    fn retry() fails { Trouble };
     fn ask(title: str, details: str) fails { Trouble };
     fn pause();
 }
@@ -124,6 +126,21 @@ priv fn settle() -> Status needs { Desk } fails { Trouble } {
     .Running
 }
 
+priv fn settle_retry() -> Status needs { Desk } fails { Trouble } {
+    for _ in 0..MAX_READINGS {
+        let retry = Desk.retry_status()?
+        let status = Desk.status()?
+        if retry == .Running || status == .Running {
+            Desk.pause()
+        } else if retry == .Failed || status == .Failed {
+            return .Failed
+        } else {
+            return .Healthy
+        }
+    }
+    .Running
+}
+
 priv fn hand_over(reason: str, details: str) -> str needs { Desk } fails { Trouble } {
     Desk.ask(
         "The package repair needs you: $reason",
@@ -140,13 +157,13 @@ priv fn upstream_head() -> str needs { Desk } fails { Trouble } {
     head
 }
 
-priv fn retry(revision: str, done: str) -> str needs { Desk } fails { Trouble } {
-    Desk.retry(revision)?
+priv fn retry(done: str) -> str needs { Desk } fails { Trouble } {
+    Desk.retry()?
     Desk.pause()
-    match settle()? {
-        .Healthy => "$done The retry of $revision succeeded.",
-        .Failed => hand_over("The retry failed.", "$done The retry of $revision failed again.")?,
-        .Running => hand_over("The retry did not finish in time.", "$done The retry of $revision is still running.")?,
+    match settle_retry()? {
+        .Healthy => "$done The retry succeeded.",
+        .Failed => hand_over("The retry failed.", "$done The retry failed again.")?,
+        .Running => hand_over("The retry did not finish in time.", "$done The retry is still running.")?,
     }
 }
 
@@ -156,19 +173,14 @@ priv fn repair_conflict(evidence: str, report: str) -> str needs { Desk } fails 
     match parse_repair(reply) {
         .Blocked { reason } => hand_over("The agent could not finish the repair.", "$reason\n\n$reply")?,
         .Merged { revision } => {
-            if revision == before {
-                hand_over("The agent reported a merge, but upstream did not change.", reply)?
-            } else if Desk.contains(revision.clone(), before.clone())? {
-                hand_over("The agent reported a merge that upstream already had.", reply)?
+            if Desk.contains(revision, before)? {
+                return hand_over("The agent reported a merge that upstream already had.", reply)?
+            }
+            let after = upstream_head()?
+            if Desk.contains(revision, after)? {
+                retry("The package conflict was fixed and merged.")?
             } else {
-                let after = upstream_head()?
-                if revision == after {
-                    retry(revision.clone(), "The package conflict was fixed and merged.")?
-                } else if Desk.contains(revision.clone(), after.clone())? {
-                    retry(after.clone(), "The package conflict was fixed and merged.")?
-                } else {
-                    hand_over("The merged repair is not the current upstream revision.", "Reported: $revision\nUpstream: $after\n\n$reply")?
-                }
+                hand_over("The merged repair is not upstream.", "Reported: $revision\nUpstream: $after\n\n$reply")?
             }
         },
     }
@@ -185,7 +197,7 @@ pub fn run(report: str) -> str needs { Desk } fails { Trouble } {
     let reply = Desk.diagnose(evidence, report)?
     match parse_diagnosis(reply) {
         .PackageConflict => repair_conflict(evidence, report)?,
-        .Transient => retry(upstream_head()?, "The failure looked temporary, so nothing was changed.")?,
+        .Transient => retry("The failure looked temporary, so nothing was changed.")?,
         .RebootRequired => "The new system only needs a reboot, which the system's own upgrade does. Nothing was changed.\n\n$reply",
         .ServiceDegraded => "The packages build. A service is unwell, which service monitoring handles. Nothing was changed.\n\n$reply",
         .Unclear => hand_over("The cause is unclear.", reply)?,
