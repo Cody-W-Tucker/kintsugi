@@ -1,0 +1,9 @@
+Jan 01 01:00:22 nas update[3415228]: error:
+Jan 01 01:00:22 nas update[3415228]:        … while evaluating the option `home-manager.users.me.home.packages':
+Jan 01 01:00:22 nas update[3415228]:        error: attribute 'override' missing
+Jan 01 01:00:22 nas update[3415228]:        at /work/update/modules/development/kata.nix:13:10:
+Jan 01 01:00:22 nas update[3415228]:            12|       home.packages = [
+Jan 01 01:00:22 nas update[3415228]:            13|         (inputs.kata.packages.${system}.kata.override {
+Jan 01 01:00:22 nas update[3415228]:              |          ^
+Jan 01 01:00:22 nas update[3415228]:            14|           inherit (inputs.kiwari.packages.${system}) kiwari;
+Note: the new kata was rewritten. Its package has no override and takes kiwari from its own flake input of that name instead.

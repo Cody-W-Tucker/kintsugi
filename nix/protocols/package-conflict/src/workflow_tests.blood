@@ -7,11 +7,13 @@ const THIRD: str = "3333333333333333333333333333333333333333"
 /// What the scripted agent and machine answer. The last status repeats.
 pub struct Script {
     diagnosis: str = "DIAGNOSIS: package-conflict"
-    repair: str = "MERGED: 2222222222222222222222222222222222222222"
+    repair: str = "MERGED: adapted 2222222222222222222222222222222222222222"
     statuses: Vec<package_conflict.Status>
     retry_statuses: Vec<package_conflict.Status> = [.Healthy]
     heads: Vec<str> = ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"]
     contained: Vec<str> = []
+    updating: bool = false
+    dated: bool = true
 }
 
 priv struct State {
@@ -88,6 +90,9 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
         }
         false
     }
+    fn dates_workaround(_revision: str) -> bool {
+        std.sync.Shared.with_mutex<State, bool>(state, |mut st: State| -> bool { st.script.dated })
+    }
     fn retry() { note(state, "retry") }
     fn ask(title: str, _details: str) { note(state, "ask $title") }
     fn pause() {}
@@ -98,8 +103,9 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
 
 /// Runs the protocol against `script` and returns the operations it performed.
 priv fn performed(move script: Script) -> str fails { package_conflict.Trouble } {
+    let updating = script.updating
     provide { Journal.Scripted(move script) } {
-        package_conflict.run("The overnight build failed.")?
+        package_conflict.run("The overnight build failed.", updating)?
         Journal.calls()
     }
 }
@@ -139,7 +145,7 @@ test "an unclear or invented diagnosis goes to the person" {
 test "a blocked repair is never retried" {
     let asked = "diagnose, repair, ask The package repair needs you: The agent could not finish the repair."
     assert performed(Script { statuses: [.Failed], repair: "BLOCKED: needs a decision" })? == asked
-    assert performed(Script { statuses: [.Failed], repair: "MERGED: 2222222" })? == asked
+    assert performed(Script { statuses: [.Failed], repair: "MERGED: adapted 2222222" })? == asked
     assert performed(Script { statuses: [.Failed], repair: "All done!" })? == asked
 }
 
@@ -148,11 +154,11 @@ test "a merge contained in a newer upstream is retried" {
 }
 
 test "a merge upstream already had is never retried" {
-    assert performed(Script { statuses: [.Failed], heads: [OLD], repair: "MERGED: $THIRD", contained: ["$THIRD $OLD"] })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
+    assert performed(Script { statuses: [.Failed], heads: [OLD], repair: "MERGED: adapted $THIRD", contained: ["$THIRD $OLD"] })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
 }
 
 test "a merge upstream does not confirm is never retried" {
-    assert performed(Script { statuses: [.Failed], heads: [OLD] , repair: "MERGED: $OLD" })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
+    assert performed(Script { statuses: [.Failed], heads: [OLD] , repair: "MERGED: adapted $OLD" })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
     assert performed(Script { statuses: [.Failed], heads: [OLD] })? == "diagnose, repair, ask The package repair needs you: The merged repair is not upstream."
 }
 
@@ -173,4 +179,25 @@ test "a failed retry unit fails the retry even when watched units recovered" {
 
 test "a diagnosis may be formatted" {
     assert package_conflict.parse_diagnosis("Because.\n\n**DIAGNOSIS:** `reboot-required`\n") == .RebootRequired
+}
+
+test "a failed update is finished without a diagnosis, then built" {
+    assert performed(Script { statuses: [.Healthy], updating: true })? == "repair, retry"
+    assert performed(Script { statuses: [.Healthy], updating: true, repair: "MERGED: unchanged $NEW" })? == "repair, retry"
+}
+
+test "a blocked update goes to the person" {
+    assert performed(Script { statuses: [.Healthy], updating: true, repair: "BLOCKED: only removing it would work" })? == "repair, ask The package repair needs you: The agent could not finish the repair."
+}
+
+test "a merge that names no allowed fix goes to the person" {
+    let asked = "diagnose, repair, ask The package repair needs you: The agent could not finish the repair."
+    assert performed(Script { statuses: [.Failed], repair: "MERGED: removed $NEW" })? == asked
+    assert performed(Script { statuses: [.Failed], repair: "MERGED: $NEW" })? == asked
+}
+
+test "a workaround needs a dated entry" {
+    let repair = "MERGED: workaround $NEW"
+    assert performed(Script { statuses: [.Failed, .Healthy], repair: repair.clone() })? == "diagnose, repair, retry"
+    assert performed(Script { statuses: [.Failed], repair, dated: false })? == "diagnose, repair, ask The package repair needs you: The agent merged a workaround without a dated entry, so nothing will say when to remove it."
 }

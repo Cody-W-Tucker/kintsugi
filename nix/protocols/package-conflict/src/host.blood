@@ -78,11 +78,15 @@ pub fn read(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { package_
     }
 }
 
-priv fn prompt(name: str, report: str, evidence: str) -> str needs {
+priv fn prompt(names: [str], report: str, evidence: str) -> str needs {
     std.sys.Env,
     std.sys.Fs,
 } fails { package_conflict.Trouble } {
-    let instructions = read("prompts/$name.md")?
+    let instructions = ""
+    for name in names {
+        let part = read("prompts/$name.md")?
+        instructions = "$instructions$part\n"
+    }
     let shown = tail(evidence, MAX_EVIDENCE_BYTES)
     let said = tail(report, MAX_REPORT_BYTES)
     "$instructions\n## Report\n\n$said\n\n## Evidence\n\n$shown\n"
@@ -94,7 +98,21 @@ pub fn diagnose(evidence: str, report: str) -> str needs {
     std.sys.Fs,
     std.sys.Process,
 } fails { package_conflict.Trouble } {
-    succeed(setting("DIAGNOSE_COMMAND")?, [], prompt("diagnose", report, evidence)?, 900)?
+    succeed(setting("DIAGNOSE_COMMAND")?, [], prompt(["diagnose"], report, evidence)?, 900)?
+}
+
+/// Asks the diagnosing agent how it would fix `evidence`, under the repair agent's own rules.
+pub fn choose(evidence: str) -> str needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+} fails { package_conflict.Trouble } {
+    succeed(setting("DIAGNOSE_COMMAND")?, [], prompt(["choose", "fixing"], "An overnight update failed.", evidence)?, 900)?
+}
+
+/// The update that failed, when this run is about one.
+pub fn update() -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("KINTSUGI_SUBJECT")
 }
 
 /// Runs Git in the repository the units build from.
@@ -109,13 +127,14 @@ priv fn git(args: Vec<str>) -> Finished needs {
     finish("git", all, "", 300)?
 }
 
-/// The watched units' logs, after what else is wrong on the machine.
+/// The failed update's log, or the watched units' logs, after what else is wrong on the machine.
 priv fn logs() -> str needs {
     std.sys.Env,
     std.sys.Process,
 } fails { package_conflict.Trouble } {
     let units: Vec<str> = ["--since", "-12h", "--lines", "400", "--no-pager"]
-    for unit in setting("UNITS")?.split(" ") {
+    let watched = update() ?? setting("UNITS")?
+    for unit in watched.split(" ") {
         units.push("--unit")
         units.push(unit.clone())
     }
@@ -169,7 +188,7 @@ pub layer Live(move session: str): package_conflict.Desk needs {
         package_conflict.host.diagnose(evidence, report)?
     }
     fn repair(evidence: str, report: str) -> str fails { package_conflict.Trouble } {
-        succeed(setting("AGENT_COMMAND")?, [session.clone()], prompt("repair", report, evidence)?, 14400)?
+        succeed(setting("AGENT_COMMAND")?, [session.clone()], prompt(["repair", "fixing"], report, evidence)?, 14400)?
     }
     fn head() -> str fails { package_conflict.Trouble } {
         let branch = setting("BRANCH")?
@@ -180,6 +199,18 @@ pub layer Live(move session: str): package_conflict.Desk needs {
     }
     fn contains(revision: str, head: str) -> bool fails { package_conflict.Trouble } {
         git(["merge-base", "--is-ancestor", revision.clone(), head.clone()])?.code == 0
+    }
+    fn dates_workaround(revision: str) -> bool fails { package_conflict.Trouble } {
+        let diff = git(["diff", "--unified=0", "$revision^1", revision.clone(), "--", "*.nix"])?
+        if diff.code != 0 {
+            fail trouble("could not read the merge $revision")
+        }
+        for line in diff.stdout.lines() {
+            if line.starts_with("+") && line.contains("reviewBy") {
+                return true
+            }
+        }
+        false
     }
     fn retry() fails { package_conflict.Trouble } {
         let _ = succeed("systemctl", ["start", "--no-block", "--no-ask-password", setting("RETRY_UNIT")?], "", 300)?

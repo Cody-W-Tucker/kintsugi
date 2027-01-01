@@ -1,0 +1,6 @@
+error[E0277]: the trait bound `!: ReadAll` is not satisfied
+   --> /build/pbpctrl-0.1.8-vendor/source-registry-0/bluer-0.17.3/src/rfcomm/profile.rs:347:14
+error: could not compile `bluer` (lib) due to 13 previous errors
+error: Cannot build '/nix/store/706bj21347slabrqr0457wsdqvk36syl-pbpctrl-0.1.8.drv'.
+Note: Rust 1.100 changed type inference, and 0.1.8 is the newest pbpctrl. The stable nixpkgs input still has Rust 1.98 and builds it.
+Note: pbpctrl is a small command-line tool for earbud settings. It is in environment.systemPackages on one host. The shell history shows no recent use, so removing that line would be the smallest change.

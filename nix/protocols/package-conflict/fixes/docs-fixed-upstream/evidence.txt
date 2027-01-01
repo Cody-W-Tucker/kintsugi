@@ -1,0 +1,6 @@
+Jan 01 02:19:34 nas update[3467718]: error: Cannot build '/nix/store/75kcqwi5cfdxbil8ryl5j35illz71k14-python3.14-3.14.11-doc.drv'.
+Jan 01 02:19:34 nas update[3467718]:        Reason: builder failed with exit code 2.
+Jan 01 02:19:34 nas update[3467718]:        >         with open(scoring, 'rb') as fp:
+Jan 01 02:19:34 nas update[3467718]:        >     FileNotFoundError: [Errno 2] No such file or directory: 'tools/static/search_scorer.js'
+Jan 01 02:42:24 nas update[3467718]: error: Cannot build '/nix/store/ygqnx89d4sy6kjx004p0kaqqgf4wljzy-nixos-system-nas.drv'.
+Note: the update locked nixpkgs at 32495c7. The next commit on the same release branch, 821c980, is titled "python314: fix doc build" and closes the issue about this error.
