@@ -21,6 +21,7 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
+      bloodFor = import ./nix/blood.nix;
       kin = import ./nix/kin;
       protocols = import ./nix/protocols;
       protocolsCheck = import ./nix/checks/protocols.nix;
@@ -31,6 +32,7 @@
         system:
         let
           pkgs = inputs.nixpkgs.legacyPackages.${system};
+          blood = bloodFor { inherit pkgs; };
           formatter = pkgs.treefmt.withConfig {
             runtimeInputs = [
               pkgs.nixfmt
@@ -90,10 +92,13 @@
 
           devShells.default = pkgs.mkShellNoCC {
             shellHook = ''
-              ${inputs.kiwari.packages.${system}.tools}/bin/kiwari open bash nix
+              ${inputs.kiwari.packages.${system}.tools}/bin/kiwari open bash blood nix
+              bash ${./nix/link-skills.sh} ${blood}/bin/share/skill
             '';
 
             packages = [
+              blood
+              pkgs.clang
               inputs.kiwari.packages.${system}.tools
               pkgs.deadnix
               pkgs.nix-tree

@@ -2,7 +2,7 @@ namespace package_conflict
 
 const USAGE: str = "Usage: kintsugi-package-conflict <command>\n\n  repair <session>  Run the protocol for the report on standard input\n  replay [times]    Ask the diagnosing agent for the cause and the fix of every recorded failure\n"
 
-priv fn out(text: str) needs { std.sys.Stdio } fails { Trouble } {
+priv fn write_stdout_line(text: str) needs { std.sys.Stdio } fails { Trouble } {
     std.sys.Stdio.write_out("$text\n") catch {
         std.sys.IoError { .. } => fail Trouble { message: "could not write to standard output" },
     }
@@ -21,15 +21,19 @@ priv fn repair(session: str) needs {
         std.sys.IoError { .. } => fail Trouble { message: "could not read the report" },
         std.Malformed { .. } => fail Trouble { message: "the report is not UTF-8" },
     }
-    let summary = provide { package_conflict.host.Live(session.clone()) } {
-        run(report, package_conflict.host.update() is .Some(_))?
+    let trigger = if package_conflict.host.failed_update_subject() is .Some(_) {
+        Trigger.FailedUpdate
+    } else {
+        Trigger.FailedBuild
     }
-    out(summary)?
+    let summary = provide { package_conflict.host.Live(session.clone()) } {
+        run(report, trigger)?
+    }
+    write_stdout_line(summary)?
 }
 
-/// Names every recorded failure below `directory`, in order.
-priv fn recorded(directory: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
-    let root = package_conflict.host.setting("PROTOCOL_ROOT")?
+priv fn sorted_recorded_failures(directory: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
+    let root = package_conflict.host.required_env("PROTOCOL_ROOT")?
     let entries = std.sys.Fs.list("$root/$directory") catch {
         std.sys.IoError { .. } => fail Trouble { message: "could not list the scenarios" },
     }
@@ -41,29 +45,27 @@ priv fn recorded(directory: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } f
     names
 }
 
-/// The fix the agent would choose, or its whole last word when it names none.
-priv fn chosen(reply: str) -> str {
-    answer(reply, "FIX:") ?? "nothing"
+priv fn parse_chosen_fix(reply: str) -> str {
+    labeled_last_line(reply, "FIX:") ?? "nothing"
 }
 
-/// Asks the real agent about each failure in `directory` and returns how many answers were wrong.
-priv fn replay(directory: str, times: u64) -> u64 needs {
+priv fn replay_wrong_count(directory: str, times: u64) -> u64 needs {
     std.sys.Env,
     std.sys.Fs,
     std.sys.Process,
     std.sys.Stdio,
 } fails { Trouble } {
     let wrong: u64 = 0
-    for name in recorded(directory)? {
-        let evidence = package_conflict.host.read("$directory/$name/evidence.txt")?
-        let expected = package_conflict.host.read("$directory/$name/expected.txt")?.trim()
+    for name in sorted_recorded_failures(directory)? {
+        let evidence = package_conflict.host.read_protocol_file("$directory/$name/evidence.txt")?
+        let expected = package_conflict.host.read_protocol_file("$directory/$name/expected.txt")?.trim()
         let right: u64 = 0
         let others: Vec<str> = []
         for _ in 0..times {
             let got = if directory == "fixes" {
-                chosen(package_conflict.host.choose(evidence)?)
+                parse_chosen_fix(package_conflict.host.choose_fix_under_repair_rules(evidence)?)
             } else {
-                diagnosis_name(parse_diagnosis(package_conflict.host.diagnose(evidence, "The overnight build or upgrade failed.")?))
+                diagnosis_name(parse_diagnosis(package_conflict.host.diagnose_without_session(evidence, "The overnight build or upgrade failed.")?))
             }
             if got == expected {
                 right += 1
@@ -73,7 +75,7 @@ priv fn replay(directory: str, times: u64) -> u64 needs {
         }
         wrong += times - right
         let note = if others.is_empty() { "" } else { ", also said ${std.text.join(others, " ")}" }
-        out("$right/$times $name: $expected$note")?
+        write_stdout_line("$right/$times $name: $expected$note")?
     }
     wrong
 }
@@ -92,7 +94,7 @@ priv fn dispatch(args: [str]) -> u8 needs {
     if args.len() >= 1 && args.len() <= 2 && args[0] == "replay" {
         let times = if args.len() == 2 { std.num.parse_u64(args[1]) ?? 0 } else { 1 }
         if times > 0 {
-            let wrong = replay("scenarios", times)? + replay("fixes", times)?
+            let wrong = replay_wrong_count("scenarios", times)? + replay_wrong_count("fixes", times)?
             return if wrong == 0 { 0 } else { 1 }
         }
     }
@@ -100,7 +102,6 @@ priv fn dispatch(args: [str]) -> u8 needs {
     2
 }
 
-/// Runs the package-conflict protocol's command line.
 pub fn main() -> u8 needs {
     std.sys.Clock,
     std.sys.Env,

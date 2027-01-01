@@ -1,3 +1,4 @@
 languages:
   - bash
+  - blood
   - nix

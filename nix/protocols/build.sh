@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
 export HOME="$TMPDIR"
-blood lint
+blood lint --dead --offline
 blood test
 mkdir -p "$PROTOCOL_OUT/libexec" "$PROTOCOL_OUT/share"
 cp -r prompts scenarios fixes "$PROTOCOL_OUT/share/"

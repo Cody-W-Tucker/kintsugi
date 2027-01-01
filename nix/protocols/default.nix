@@ -1,42 +1,7 @@
 { pkgs }:
 let
-  inherit (pkgs) lib;
-  inherit (pkgs.stdenv.hostPlatform) system;
-  releases = {
-    x86_64-linux = {
-      arch = "x86_64";
-      hash = "sha256-Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=";
-    };
-    aarch64-linux = {
-      arch = "arm64";
-      hash = "sha256-23VckSod5UFSuhy3vrzAz3JmNWQW308p5lDfO66Wo4c=";
-    };
-  };
-  release =
-    releases.${system} or (throw "Kintsugi protocols need Blood, which has no release for ${system}");
+  blood = import ../blood.nix { inherit pkgs; };
   buildSh = builtins.readFile ./build.sh;
-  installCompilerSh = builtins.readFile ./install-compiler.sh;
-
-  blood = pkgs.stdenvNoCC.mkDerivation (
-    final:
-    let
-      archive = pkgs.fetchurl {
-        url = "https://github.com/anomalyco/blood/releases/download/v${final.version}/blood-${final.version}-linux-${release.arch}.tar.gz";
-        inherit (release) hash;
-      };
-    in
-    {
-      pname = "blood";
-      version = "0.0.30";
-      src = archive;
-      nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-      dontUnpack = true;
-      dontStrip = true;
-      BLOOD_OUT = builtins.placeholder "out";
-      BLOOD_ARCHIVE = "${archive}";
-      installPhase = installCompilerSh;
-    }
-  );
 
   protocol =
     name: src:
@@ -56,7 +21,7 @@ let
       meta = {
         description = "Kintsugi's ${name} protocol";
         mainProgram = "kintsugi-${name}";
-        platforms = lib.attrNames releases;
+        inherit (blood.meta) platforms;
       };
     };
 in
