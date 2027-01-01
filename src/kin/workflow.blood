@@ -103,19 +103,10 @@ priv fn load_base_hosts(
     ctx: BaseCompareContext,
 ) -> BaseHostsOutcome needs { NixEval, Git, std.sys.Fs, std.sys.Stdio } {
     let cache_path = "${ctx.cache_dir}/${ctx.base}-hosts.list"
-    let exists = if ctx.cache_dir.is_empty() {
-        false
-    } else {
-        std.sys.Fs.exists(cache_path) catch {
-            std.sys.IoError { .. } => false,
+    if !ctx.cache_dir.is_empty() {
+        if read_non_empty_file(cache_path) is .Some(content) {
+            return .Ready { hosts: parse_host_lines(content) }
         }
-    }
-    if exists {
-        let content = std.sys.Fs.read_text(cache_path) catch {
-            std.sys.IoError { .. } => return .EvalFailed,
-            std.Malformed { .. } => return .EvalFailed,
-        }
-        return .Ready { hosts: parse_host_lines(content) }
     }
     if !Git.commit_exists(ctx.root, ctx.base) {
         return .EvalFailed

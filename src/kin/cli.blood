@@ -125,11 +125,13 @@ priv fn dispatch(cmd: Command) -> CommandResult needs {
     std.sys.Stdio,
     std.tasks.Tasks,
 } fails { kintsugi.common.Trouble } {
+    if cmd is .Help {
+        return CommandResult { stdout: USAGE, stderr: "", exit_code: 0 }
+    }
     let root = kintsugi.kin.live.resolve_repo_root()?
     let coverage_nix = kintsugi.common.optional_env("KIN_COVERAGE_NIX") ?? ""
     let workarounds_nix = kintsugi.common.optional_env("KIN_WORKAROUNDS_NIX") ?? ""
     match cmd {
-        .Help => CommandResult { stdout: USAGE, stderr: "", exit_code: 0 },
         .Coverage => {
             provide { kintsugi.kin.live.LiveNixEval(coverage_nix, workarounds_nix) } {
                 run_coverage(root)
@@ -158,6 +160,7 @@ priv fn dispatch(cmd: Command) -> CommandResult needs {
                 run_workarounds(root, mode)
             }
         },
+        _ => CommandResult { stdout: USAGE, stderr: "", exit_code: 0 },
     }
 }
 
