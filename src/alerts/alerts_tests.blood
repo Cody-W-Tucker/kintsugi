@@ -1,0 +1,1017 @@
+namespace kintsugi.alerts.tests
+
+const NS_PER_SEC: i64 = 1_000_000_000
+const BASE_TIME_S: i64 = 1_775_822_400
+
+priv struct FakeState {
+    now_ns: i64
+    alerts_json: Option<str>
+    steady_hosts_json: Option<str>
+    recent_alerts_json: Option<str>
+    asked_by_session: Map<str, Vec<kintsugi.escalate.BoardTask>>
+    asked_fails: bool = false
+    next_ask_outcome: kintsugi.escalate.AskOutcome = .Created { task_id: "task-1" }
+    ask_counter: u64 = 0
+    done_succeeds: bool = true
+    fail_ensure_problem_dir: Option<str> = .None
+    dirs: Set<str>
+    files: Map<str, str>
+    mtimes: Map<str, i64>
+    queued_prompts: Map<str, Vec<str>>
+    events: Vec<str>
+}
+
+priv service Harness {
+    fn set_now(seconds: i64);
+    fn set_alerts_json(json: Option<str>);
+    fn set_recovery_json(steady: Option<str>, recent: Option<str>);
+    fn set_asked(session: str, move tasks: Vec<kintsugi.escalate.BoardTask>);
+    fn set_asked_fails(fails: bool);
+    fn set_ask_outcome(move outcome: kintsugi.escalate.AskOutcome);
+    fn set_done_succeeds(ok: bool);
+    fn set_fail_ensure_problem_dir(problem: str);
+    fn put_dir(problem: str);
+    fn put_file(rel_path: str, content: str, mtime_s: i64);
+    fn has_dir(problem: str) -> bool;
+    fn has_file(rel_path: str) -> bool;
+    fn read_file(rel_path: str) -> Option<str>;
+    fn take_events() -> Vec<str>;
+}
+
+priv fn new_fake_state() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+    std.sync.Shared.new_mutex<FakeState>(FakeState {
+        now_ns: BASE_TIME_S * NS_PER_SEC,
+        alerts_json: .Some("{\"status\":\"success\",\"data\":{\"alerts\":[]}}"),
+        steady_hosts_json: .Some("{\"status\":\"success\",\"data\":{\"result\":[]}}"),
+        recent_alerts_json: .Some("{\"status\":\"success\",\"data\":{\"result\":[]}}"),
+        asked_by_session: Map.new<str, Vec<kintsugi.escalate.BoardTask>>(),
+        dirs: Set.new<str>(),
+        files: Map.new<str, str>(),
+        mtimes: Map.new<str, i64>(),
+        queued_prompts: Map.new<str, Vec<str>>(),
+        events: [],
+    })
+}
+
+priv fn map_of(pairs: [(str, str)]) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    for (k, v) in pairs {
+        m.insert(k.clone(), v.clone())
+    }
+    m
+}
+
+priv fn default_config() -> kintsugi.alerts.CheckerConfig {
+    kintsugi.alerts.CheckerConfig {
+        host_name: "nas",
+        remind_seconds: 86400,
+        max_tries: 3,
+        instructions: "Fix it cleanly.",
+        monitoring_down: "Monitoring on nas has stopped answering. Other problems will go unnoticed until it is back.",
+    }
+}
+
+priv layer ScriptedEnv(move state: std.sync.Shared<std.sync.Mutex<FakeState>>):
+    std.sys.Clock,
+    kintsugi.alerts.Prometheus,
+    kintsugi.escalate.Board,
+    kintsugi.alerts.AlertStore,
+    Harness
+{
+    fn now() -> u64 { 0 }
+
+    fn wall() -> std.time.Timestamp {
+        std.sync.Shared.with_mutex<FakeState, std.time.Timestamp>(state, |mut st: FakeState| -> std.time.Timestamp {
+            let current = st.now_ns
+            st.now_ns += 1
+            std.time.Timestamp { ns: current }
+        })
+    }
+
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+
+    fn sleep(_d: std.time.Duration) {}
+
+    fn fetch_alerts_json() -> str fails { kintsugi.common.Trouble } {
+        let got = std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+            st.alerts_json.clone()
+        })
+        got ?? fail kintsugi.common.trouble("prometheus unreachable")
+    }
+
+    fn query_json(promql: str) -> str fails { kintsugi.common.Trouble } {
+        let got = std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+            if promql.contains("node_load1") {
+                st.steady_hosts_json.clone()
+            } else {
+                st.recent_alerts_json.clone()
+            }
+        })
+        got ?? fail kintsugi.common.trouble("prometheus query failed")
+    }
+
+    fn ask(session: str, title: str, details: str, _quiet: bool) -> kintsugi.escalate.AskOutcome {
+        std.sync.Shared.with_mutex<FakeState, kintsugi.escalate.AskOutcome>(state, |mut st: FakeState| -> kintsugi.escalate.AskOutcome {
+            st.ask_counter += 1
+            st.events.push("ask|$session|$title|$details")
+            match st.next_ask_outcome {
+                .Created { task_id } => if task_id == "auto" {
+                    .Created { task_id: "task-${st.ask_counter}" }
+                } else {
+                    .Created { task_id: task_id.clone() }
+                },
+                .FallbackOnly { task_id } => .FallbackOnly { task_id: task_id.clone() },
+                .Failed { task_id } => .Failed { task_id: task_id.clone() },
+            }
+        })
+    }
+
+    fn done(session: str, task_id: str) -> bool {
+        std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool {
+            st.events.push("done|$session|$task_id")
+            st.done_succeeds
+        })
+    }
+
+    fn asked(session: str) -> Vec<kintsugi.escalate.BoardTask> fails { kintsugi.common.Trouble } {
+        let failed = std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool {
+            st.asked_fails
+        })
+        if failed {
+            fail kintsugi.common.trouble("notify asked failed")
+        }
+        std.sync.Shared.with_mutex<FakeState, Vec<kintsugi.escalate.BoardTask>>(state, |mut st: FakeState| -> Vec<kintsugi.escalate.BoardTask> {
+            st.asked_by_session.lookup(session) ?? []
+        })
+    }
+
+    fn post(_session: str, _channel: str, _message: str) -> bool {
+        true
+    }
+
+    fn ensure_root() fails { kintsugi.common.Trouble } {}
+
+    fn prune_old_tries(cutoff_seconds: i64) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let remove_keys: Vec<str> = []
+            for key in st.files.keys_view() {
+                if key.contains(".agent-try-") {
+                    let mtime_s = (st.mtimes.lookup(key) ?? 0) / NS_PER_SEC
+                    if mtime_s < cutoff_seconds {
+                        remove_keys.push(key.clone())
+                    }
+                }
+            }
+            for key in remove_keys {
+                let _ = st.files.remove(key)
+                let _ = st.mtimes.remove(key)
+            }
+        })
+    }
+
+    fn prune_unused_sessions(cutoff_ns: i64) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let remove_keys: Vec<str> = []
+            for key in st.files.keys_view() {
+                if key.ends_with(".session") && !key.ends_with(".left-to-person.session") {
+                    let problem = key[0..key.len() - 8]
+                    if !st.dirs.contains(problem) {
+                        let mtime_ns = st.mtimes.lookup(key) ?? 0
+                        if mtime_ns <= cutoff_ns {
+                            remove_keys.push(key.clone())
+                        }
+                    }
+                }
+            }
+            for key in remove_keys {
+                let _ = st.files.remove(key)
+                let _ = st.mtimes.remove(key)
+            }
+        })
+    }
+
+    fn list_problem_dirs(host: str) -> Vec<str> {
+        std.sync.Shared.with_mutex<FakeState, Vec<str>>(state, |mut st: FakeState| -> Vec<str> {
+            let prefix = "$host/"
+            let found: Vec<str> = []
+            for dir in st.dirs.items_view() {
+                if dir.starts_with(prefix) {
+                    found.push(dir.clone())
+                }
+            }
+            found.sort()
+            found
+        })
+    }
+
+    fn problem_dir_exists(problem: str) -> bool {
+        std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool {
+            st.dirs.contains(problem)
+        })
+    }
+
+    fn ensure_problem_dir(problem: str) fails { kintsugi.common.Trouble } {
+        let fails_for = std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+            st.fail_ensure_problem_dir.clone()
+        })
+        if fails_for is .Some(failing) && failing == problem {
+            fail kintsugi.common.trouble("could not create problem directory")
+        }
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let _ = st.dirs.insert(problem.clone())
+        })
+    }
+
+    fn remove_problem_dir(problem: str) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let _ = st.dirs.remove(problem)
+            let prefix = "$problem/"
+            let remove_keys: Vec<str> = []
+            for key in st.files.keys_view() {
+                if key.starts_with(prefix) {
+                    remove_keys.push(key.clone())
+                }
+            }
+            for key in remove_keys {
+                let _ = st.files.remove(key)
+                let _ = st.mtimes.remove(key)
+            }
+        })
+    }
+
+    fn file_exists(rel_path: str) -> bool {
+        std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool {
+            st.files.contains(rel_path)
+        })
+    }
+
+    fn file_mtime_ns(rel_path: str) -> Option<i64> {
+        std.sync.Shared.with_mutex<FakeState, Option<i64>>(state, |mut st: FakeState| -> Option<i64> {
+            st.mtimes.lookup(rel_path)
+        })
+    }
+
+    fn read_non_empty(rel_path: str) -> Option<str> {
+        std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+            match st.files.lookup(rel_path) {
+                .Some(text) => {
+                    let trimmed = text.trim()
+                    if trimmed.is_empty() { .None } else { .Some(trimmed) }
+                },
+                .None => .None,
+            }
+        })
+    }
+
+    fn write_line(rel_path: str, content: str) fails { kintsugi.common.Trouble } {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.files.insert(rel_path.clone(), "$content\n")
+            st.mtimes.insert(rel_path.clone(), st.now_ns)
+        })
+    }
+
+    fn touch(rel_path: str) fails { kintsugi.common.Trouble } {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            if !st.files.contains(rel_path) {
+                st.files.insert(rel_path.clone(), "")
+            }
+            st.mtimes.insert(rel_path.clone(), st.now_ns)
+        })
+    }
+
+    fn remove_file(rel_path: str) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let _ = st.files.remove(rel_path)
+            let _ = st.mtimes.remove(rel_path)
+        })
+    }
+
+    fn count_agent_tries(problem: str) -> u64 {
+        std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 {
+            let prefix = "$problem.agent-try-"
+            let count: u64 = 0
+            for key in st.files.keys_view() {
+                if key.starts_with(prefix) {
+                    count += 1
+                }
+            }
+            count
+        })
+    }
+
+    fn agent_busy_on(host: str) -> bool {
+        std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool {
+            let prefix = "$host/"
+            for key in st.files.keys_view() {
+                if key.starts_with(prefix) && key.ends_with(".session") {
+                    let rest = key[prefix.len()..key.len()]
+                    if !rest.contains("/") {
+                        let session = (st.files.lookup(key) ?? "").trim()
+                        if !session.is_empty() {
+                            let prompts = st.queued_prompts.lookup(session) ?? []
+                            if !prompts.is_empty() {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+            false
+        })
+    }
+
+    fn enqueue_prompt(session: str, prompt: str) fails { kintsugi.common.Trouble } {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let prompts = st.queued_prompts.lookup(session) ?? []
+            prompts.push(prompt.clone())
+            st.queued_prompts.insert(session.clone(), prompts)
+            st.events.push("prompt|$session|$prompt")
+        })
+    }
+
+    fn set_now(seconds: i64) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.now_ns = seconds * NS_PER_SEC
+        })
+    }
+
+    fn set_alerts_json(json: Option<str>) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.alerts_json = json.clone()
+        })
+    }
+
+    fn set_recovery_json(steady: Option<str>, recent: Option<str>) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.steady_hosts_json = steady.clone()
+            st.recent_alerts_json = recent.clone()
+        })
+    }
+
+    fn set_asked(session: str, move tasks: Vec<kintsugi.escalate.BoardTask>) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.asked_by_session.insert(session.clone(), move tasks)
+        })
+    }
+
+    fn set_asked_fails(fails: bool) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.asked_fails = fails
+        })
+    }
+
+    fn set_ask_outcome(move outcome: kintsugi.escalate.AskOutcome) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.next_ask_outcome = move outcome
+        })
+    }
+
+    fn set_fail_ensure_problem_dir(problem: str) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.fail_ensure_problem_dir = .Some(problem.clone())
+        })
+    }
+
+    fn set_done_succeeds(ok: bool) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.done_succeeds = ok
+        })
+    }
+
+    fn put_dir(problem: str) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let _ = st.dirs.insert(problem.clone())
+        })
+    }
+
+    fn put_file(rel_path: str, content: str, mtime_s: i64) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.files.insert(rel_path.clone(), content.clone())
+            st.mtimes.insert(rel_path.clone(), mtime_s * NS_PER_SEC)
+        })
+    }
+
+    fn has_dir(problem: str) -> bool {
+        std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool {
+            st.dirs.contains(problem)
+        })
+    }
+
+    fn has_file(rel_path: str) -> bool {
+        std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool {
+            st.files.contains(rel_path)
+        })
+    }
+
+    fn read_file(rel_path: str) -> Option<str> {
+        std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+            st.files.lookup(rel_path)
+        })
+    }
+
+    fn take_events() -> Vec<str> {
+        std.sync.Shared.with_mutex<FakeState, Vec<str>>(state, |mut st: FakeState| -> Vec<str> {
+            let out = st.events.clone()
+            st.events.clear()
+            out
+        })
+    }
+}
+
+test "problem_key matches canonical jq -cS sha256 output" {
+    assert kintsugi.alerts.problem_key(map_of([("host", "nas"), ("alertname", "monitoring")]))
+        == "nas/monitoring-41d6e150a3dcec9d"
+    assert kintsugi.alerts.problem_key(map_of([("alertname", "monitoring"), ("host", "nas")]))
+        == "nas/monitoring-41d6e150a3dcec9d"
+    assert kintsugi.alerts.problem_key(map_of([
+        ("host", "nas"),
+        ("alertname", "disk-full"),
+        ("need", "storage"),
+        ("path", "/var/lib"),
+    ])) == "nas/disk-full-628b12ac908ee984"
+    assert kintsugi.alerts.problem_key(map_of([
+        ("host", "nas"),
+        ("alertname", "test"),
+        ("slash", "a\\b"),
+    ])) == "nas/test-56b94d46e18f5979"
+    assert kintsugi.alerts.problem_key(map_of([("host", "nas")]))
+        == "nas/null-9c139ea6b5becd0d"
+    assert kintsugi.alerts.problem_key(map_of([("alertname", "x")]))
+        == "null/x-f9fe3a7d8a96221a"
+    assert kintsugi.alerts.problem_key(map_of([])) == "null/null-ca3d163bab055381"
+}
+
+test "label allowlist validates identifiers values and normalizes missing host" {
+    assert kintsugi.alerts.is_valid_identifier("nas-01")
+    assert !kintsugi.alerts.is_valid_identifier("")
+    assert !kintsugi.alerts.is_valid_identifier("-nas")
+    assert !kintsugi.alerts.is_valid_identifier("Nas")
+    assert !kintsugi.alerts.is_valid_identifier("nas_1")
+
+    assert kintsugi.alerts.is_valid_label_value("aZ09:_.@/\\-")
+    assert kintsugi.alerts.is_valid_label_value("")
+    assert !kintsugi.alerts.is_valid_label_value("has space")
+    assert !kintsugi.alerts.is_valid_label_value("bad;cmd")
+    let max_val = ""
+    for _ in 0..255 {
+        max_val.push("a")
+    }
+    assert kintsugi.alerts.is_valid_label_value(max_val)
+    max_val.push("a")
+    assert !kintsugi.alerts.is_valid_label_value(max_val)
+
+    let normalized = kintsugi.alerts.normalize_and_validate_labels(
+        map_of([("alertname", "backup-stale")]),
+        "nas",
+    )
+    assert normalized is .Some(m) && (m.lookup("host") ?? "") == "nas"
+
+    let query_without_alertname = kintsugi.alerts.normalize_and_validate_labels(
+        map_of([("host", "nas")]),
+        "nas",
+    )
+    assert query_without_alertname.is_some()
+
+    let empty_alertname = kintsugi.alerts.normalize_and_validate_labels(
+        map_of([("host", "nas"), ("alertname", "")]),
+        "nas",
+    )
+    assert empty_alertname.is_none()
+}
+
+test "first firing hands longest-firing alert per host to agent and queues busy host" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "newer", "host": "nas"},
+                "annotations": {"summary": "Newer fault."}
+              },
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T09:00:00Z",
+                "labels": {"alertname": "older", "host": "nas"},
+                "annotations": {"summary": "Older fault."}
+              },
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T10:00:00Z",
+                "labels": {"alertname": "other-host", "host": "beast"},
+                "annotations": {"summary": "Beast fault."}
+              },
+              {
+                "state": "pending",
+                "activeAt": "2026-04-10T08:00:00Z",
+                "labels": {"alertname": "ignored-pending", "host": "nas"},
+                "annotations": {"summary": "Pending."}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let events = Harness.take_events()
+        assert events.len() == 2
+        assert events[0].starts_with("prompt|") && events[0].contains("Beast fault.\n\nFix it cleanly.")
+        assert events[1].starts_with("prompt|") && events[1].contains("Older fault.\n\nFix it cleanly.")
+
+        let older_key = kintsugi.alerts.problem_key(map_of([("alertname", "older"), ("host", "nas")]))
+        let newer_key = kintsugi.alerts.problem_key(map_of([("alertname", "newer"), ("host", "nas")]))
+        assert Harness.has_file("$older_key/handed-to-agent")
+        assert !Harness.has_file("$newer_key/handed-to-agent")
+    }
+}
+
+test "notifyOnly sends once without agent and bypasses busy host" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T09:00:00Z",
+                "labels": {"alertname": "agent-work", "host": "nas"},
+                "annotations": {"summary": "Agent handles this."}
+              },
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T10:00:00Z",
+                "labels": {"alertname": "person-only", "host": "nas"},
+                "annotations": {"summary": "Heads up. Extra detail.", "notifyOnly": "true"}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let events = Harness.take_events()
+        assert events.len() == 2
+        assert events[0].starts_with("prompt|")
+        assert events[1].starts_with("ask|")
+        assert events[1].contains("|Heads up|")
+        assert events[1].contains("No agent is working on this")
+        assert !events[1].contains("Still broken:")
+
+        let notify_key = kintsugi.alerts.problem_key(map_of([("alertname", "person-only"), ("host", "nas")]))
+        assert Harness.has_file("$notify_key/told-person")
+        assert !Harness.has_file("$notify_key/handed-to-agent")
+
+        Harness.set_now(BASE_TIME_S + 200000)
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let second = Harness.take_events()
+        let second_notify_asks: u64 = 0
+        for ev in second {
+            if ev.contains("Heads up") {
+                second_notify_asks += 1
+            }
+        }
+        assert second_notify_asks == 0
+    }
+}
+
+test "handed-to-agent reminds after remindAfter and respects open questions" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "disk-full"), ("host", "nas")]))
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T09:00:00Z",
+                "labels": {"alertname": "disk-full", "host": "nas"},
+                "annotations": {"summary": "Disk is full. Clean up /var."}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let _ = Harness.take_events()
+        let session = (Harness.read_file("$key.session") ?? "").trim()
+        assert !session.is_empty()
+
+        Harness.set_now(BASE_TIME_S + 3600)
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        assert Harness.take_events().is_empty()
+
+        Harness.set_now(BASE_TIME_S + 86401)
+        Harness.set_asked(session, [kintsugi.escalate.BoardTask {
+            id: "q1",
+            title: "Should I delete old snapshots?",
+            state: "open",
+            closed_reason: .None,
+            quiet: false,
+            answer: .None,
+        }])
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        assert Harness.take_events().is_empty()
+
+        Harness.set_asked_fails(true)
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        assert Harness.take_events().is_empty()
+
+        Harness.set_asked_fails(false)
+        Harness.set_asked(session, [kintsugi.escalate.BoardTask {
+            id: "q2",
+            title: "Quiet task",
+            state: "open",
+            closed_reason: .None,
+            quiet: true,
+            answer: .None,
+        }])
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let events = Harness.take_events()
+        assert events.len() == 1
+        assert events[0].contains("|Still broken: Disk is full|")
+        assert events[0].contains("Checked on April 11. Your answer goes to the agent that worked on this.")
+        assert (Harness.read_file("$key/told-person") ?? "").trim() == "task-1"
+    }
+}
+
+test "recovery closes told-person and deletes dir while leaving left-to-person open" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "flaky"), ("host", "nas")]))
+        Harness.put_dir(key)
+        Harness.put_file("$key.session", "ses_old\n", BASE_TIME_S)
+        Harness.put_file("$key/told-person", "rem-1\n", BASE_TIME_S)
+        Harness.put_file("$key.left-to-person", "ltp-1\n", BASE_TIME_S)
+        Harness.put_file("$key.left-to-person.session", "ses_ltp\n", BASE_TIME_S)
+
+        Harness.set_recovery_json(
+            .Some("{\"status\":\"success\",\"data\":{\"result\":[{\"metric\":{\"host\":\"nas\"}}]}}"),
+            .Some("{\"status\":\"success\",\"data\":{\"result\":[]}}"),
+        )
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let events = Harness.take_events()
+        assert events.len() == 1
+        assert events[0] == "done|ses_old|rem-1"
+        assert !Harness.has_dir(key)
+        assert !Harness.has_file("$key/told-person")
+        assert Harness.has_file("$key.left-to-person")
+        assert Harness.has_file("$key.left-to-person.session")
+    }
+}
+
+test "returning problem closes expired left-to-person using stored session even after rotation" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "flaky"), ("host", "nas")]))
+        Harness.put_file("$key.session", "ses_rotated\n", BASE_TIME_S)
+        Harness.put_file("$key.left-to-person", "ltp-99\n", BASE_TIME_S - 90000)
+        Harness.put_file("$key.left-to-person.session", "ses_original\n", BASE_TIME_S - 90000)
+
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "flaky", "host": "nas"},
+                "annotations": {"summary": "Flaky again."}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let events = Harness.take_events()
+        assert events.len() == 2
+        assert events[0] == "done|ses_original|ltp-99"
+        assert events[1].starts_with("prompt|ses_rotated|")
+        assert !Harness.has_file("$key.left-to-person")
+        assert !Harness.has_file("$key.left-to-person.session")
+        assert Harness.has_file("$key/handed-to-agent")
+    }
+}
+
+test "exhausting maxTries escalates to left-to-person and records session" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "flaky"), ("host", "nas")]))
+        Harness.put_file("$key.session", "ses_tries\n", BASE_TIME_S)
+        Harness.put_file("$key.agent-try-1", "", BASE_TIME_S - 300)
+        Harness.put_file("$key.agent-try-2", "", BASE_TIME_S - 200)
+        Harness.put_file("$key.agent-try-3", "", BASE_TIME_S - 100)
+        Harness.set_ask_outcome(.Created { task_id: "ltp-42" })
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "flaky", "host": "nas"},
+                "annotations": {"summary": "Keeps failing."}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let events = Harness.take_events()
+        assert events.len() == 1
+        assert events[0].contains("|This keeps coming back after being fixed: Keeps failing.|")
+        assert (Harness.read_file("$key.left-to-person") ?? "").trim() == "ltp-42"
+        assert (Harness.read_file("$key.left-to-person.session") ?? "").trim() == "ses_tries"
+        assert !Harness.has_file("$key/handed-to-agent")
+    }
+}
+
+test "prometheus failure raises synthetic monitoring problem and recovery closes it" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let mon_key = kintsugi.alerts.problem_key(map_of([("alertname", "monitoring"), ("host", "nas")]))
+        Harness.set_alerts_json(.None)
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let events = Harness.take_events()
+        assert events.len() == 1
+        assert events[0].contains("Monitoring on nas has stopped answering.")
+        assert Harness.has_dir(mon_key)
+        assert Harness.has_file("$mon_key/handed-to-agent")
+
+        let session = (Harness.read_file("$mon_key.session") ?? "").trim()
+        Harness.put_file("$mon_key/told-person", "mon-task\n", BASE_TIME_S)
+        Harness.set_alerts_json(.Some("{\"status\":\"success\",\"data\":{\"alerts\":[]}}"))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let recovery_events = Harness.take_events()
+        assert recovery_events.len() == 1
+        assert recovery_events[0] == "done|$session|mon-task"
+        assert !Harness.has_dir(mon_key)
+    }
+}
+
+test "pruning removes old tries and unused sessions while keeping left-to-person sessions" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        Harness.put_file("nas/old.agent-try-1", "", BASE_TIME_S - 90000)
+        Harness.put_file("nas/fresh.agent-try-2", "", BASE_TIME_S - 100)
+        Harness.put_file("nas/unused.session", "ses_unused\n", BASE_TIME_S - 90000)
+        Harness.put_file("nas/recent.session", "ses_recent\n", BASE_TIME_S - 100)
+        Harness.put_dir("nas/active")
+        Harness.put_file("nas/active.session", "ses_active\n", BASE_TIME_S - 90000)
+        Harness.put_file("nas/kept.left-to-person.session", "ses_ltp\n", BASE_TIME_S - 90000)
+
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        assert !Harness.has_file("nas/old.agent-try-1")
+        assert Harness.has_file("nas/fresh.agent-try-2")
+        assert !Harness.has_file("nas/unused.session")
+        assert Harness.has_file("nas/recent.session")
+        assert Harness.has_file("nas/active.session")
+        assert Harness.has_file("nas/kept.left-to-person.session")
+    }
+}
+
+test "fallback-only notify exits 0 and hard failure exits 1 preserving partial task id" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "notice"), ("host", "nas")]))
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "notice", "host": "nas"},
+                "annotations": {"summary": "Notice.", "notifyOnly": "true"}
+              }
+            ]
+          }
+        }
+        """))
+        Harness.set_ask_outcome(.FallbackOnly { task_id: "fallback-9" })
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        assert Harness.has_file("$key/told-person")
+        assert (Harness.read_file("$key/told-person") ?? "").trim() == "fallback-9"
+    }
+
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "flaky"), ("host", "nas")]))
+        Harness.put_file("$key.session", "ses_tries\n", BASE_TIME_S)
+        Harness.put_file("$key.agent-try-1", "", BASE_TIME_S - 300)
+        Harness.put_file("$key.agent-try-2", "", BASE_TIME_S - 200)
+        Harness.put_file("$key.agent-try-3", "", BASE_TIME_S - 100)
+        Harness.set_ask_outcome(.FallbackOnly { task_id: "ltp-fallback-9" })
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "flaky", "host": "nas"},
+                "annotations": {"summary": "Keeps failing."}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        assert (Harness.read_file("$key.left-to-person") ?? "").trim() == "ltp-fallback-9"
+        assert (Harness.read_file("$key.left-to-person.session") ?? "").trim() == "ses_tries"
+    }
+
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "notice"), ("host", "nas")]))
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "notice", "host": "nas"},
+                "annotations": {"summary": "Notice.", "notifyOnly": "true"}
+              }
+            ]
+          }
+        }
+        """))
+        Harness.set_ask_outcome(.Failed { task_id: .None })
+        assert kintsugi.alerts.run_check(default_config())? == 1
+        assert !Harness.has_file("$key/told-person")
+    }
+
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "notice"), ("host", "nas")]))
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "notice", "host": "nas"},
+                "annotations": {"summary": "Notice.", "notifyOnly": "true"}
+              }
+            ]
+          }
+        }
+        """))
+        Harness.set_ask_outcome(.Failed { task_id: .Some("partial-7") })
+        assert kintsugi.alerts.run_check(default_config())? == 1
+        assert (Harness.read_file("$key/told-person") ?? "").trim() == "partial-7"
+    }
+}
+
+test "untrusted labels are dropped and stderr logs only the count" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "labels": {"alertname": "bad;secret-token", "host": "nas"},
+                "annotations": {"summary": "Injected."}
+              },
+              {
+                "state": "firing",
+                "labels": {"alertname": "good-alert"},
+                "annotations": {"summary": "Missing host defaults to nas."}
+              }
+            ]
+          }
+        }
+        """))
+        Harness.set_recovery_json(
+            .Some("{\"status\":\"success\",\"data\":{\"result\":[{\"metric\":{\"host\":\"BAD HOST!\"}}]}}"),
+            .Some("{\"status\":\"success\",\"data\":{\"result\":[]}}"),
+        )
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let stderr = std.sys.Stdio.Capture.stderr_text()?
+        assert stderr.contains("kintsugi-escalate-alerts: ignored 1 firing alert(s) with untrusted labels")
+        assert stderr.contains("kintsugi-escalate-alerts: ignored 1 query result(s) with untrusted labels")
+        assert !stderr.contains("secret-token")
+        assert !stderr.contains("BAD HOST!")
+        let events = Harness.take_events()
+        assert events.len() == 1
+        assert events[0].contains("Missing host defaults to nas.")
+    }
+}
+
+test "recovery keeps problem dir when closing reminder fails" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "flaky"), ("host", "nas")]))
+        Harness.put_dir(key)
+        Harness.put_file("$key.session", "ses_old\n", BASE_TIME_S)
+        Harness.put_file("$key/told-person", "rem-1\n", BASE_TIME_S)
+        Harness.set_done_succeeds(false)
+        Harness.set_recovery_json(
+            .Some("{\"status\":\"success\",\"data\":{\"result\":[{\"metric\":{\"host\":\"nas\"}}]}}"),
+            .Some("{\"status\":\"success\",\"data\":{\"result\":[]}}"),
+        )
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        assert Harness.has_dir(key)
+        assert Harness.has_file("$key/told-person")
+    }
+}
+
+test "one alert store failure does not stop later hosts and exits 1" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let failing_key = kintsugi.alerts.problem_key(map_of([("alertname", "broken-store"), ("host", "nas")]))
+        let later_key = kintsugi.alerts.problem_key(map_of([("alertname", "later-notice"), ("host", "zeta")]))
+        Harness.set_fail_ensure_problem_dir(failing_key.clone())
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "broken-store", "host": "nas"},
+                "annotations": {"summary": "Broken store.", "notifyOnly": "true"}
+              },
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "later-notice", "host": "zeta"},
+                "annotations": {"summary": "Later notice.", "notifyOnly": "true"}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 1
+        let stderr = std.sys.Stdio.Capture.stderr_text()?
+        assert stderr.contains("kintsugi-escalate-alerts: could not create problem directory")
+        assert (Harness.read_file("$later_key/told-person") ?? "").trim() == "task-1"
+        let events = Harness.take_events()
+        assert events.len() == 1
+        assert events[0].contains("Later notice.")
+    }
+}
+
+test "ask title uses first sentence and truncates to 180 characters" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let long_stem = ""
+        for _ in 0..200 {
+            long_stem.push("x")
+        }
+        Harness.set_alerts_json(.Some("{\"status\":\"success\",\"data\":{\"alerts\":[{\"state\":\"firing\",\"labels\":{\"alertname\":\"long-msg\",\"host\":\"nas\"},\"annotations\":{\"summary\":\"$long_stem. Second sentence.\",\"notifyOnly\":\"true\"}}]}}"))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        let events = Harness.take_events()
+        assert events.len() == 1
+        let parts = events[0].split("|")
+        assert parts.len() >= 3
+        assert parts[2].len() == 180
+        assert !parts[2].contains("Second sentence")
+    }
+}
+
+test "live alert store manages on-disk files mtimes pruning and busy checks" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-alertstore-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let state_dir = "$root/state"
+        let repair_dir = "$root/repair"
+        provide { kintsugi.alerts.AlertStore.Live(state_dir.clone(), repair_dir.clone()) } {
+            kintsugi.alerts.AlertStore.ensure_root()?
+            let key = "nas/disk-41d6e150a3dcec9d"
+            kintsugi.alerts.AlertStore.write_line("$key.session", "ses_kintsugi_1")?
+            kintsugi.alerts.AlertStore.ensure_problem_dir(key)?
+            kintsugi.alerts.AlertStore.touch("$key/handed-to-agent")?
+            kintsugi.alerts.AlertStore.touch("$key.agent-try-100")?
+            kintsugi.alerts.AlertStore.touch("$key.agent-try-200")?
+
+            assert kintsugi.alerts.AlertStore.problem_dir_exists(key)
+            assert kintsugi.alerts.AlertStore.count_agent_tries(key) == 2
+            assert !kintsugi.alerts.AlertStore.agent_busy_on("nas")
+
+            kintsugi.alerts.AlertStore.enqueue_prompt("ses_kintsugi_1", "Fix disk.")?
+            assert kintsugi.alerts.AlertStore.agent_busy_on("nas")
+
+            kintsugi.alerts.AlertStore.write_line("nas/orphan.session", "ses_old")?
+            kintsugi.alerts.AlertStore.write_line("nas/kept.left-to-person.session", "ses_ltp")?
+            let old_ts = std.time.Timestamp { ns: 1_000_000 * NS_PER_SEC }
+            std.sys.Fs.set_times("$state_dir/$key.agent-try-100", .At { value: old_ts }, .At { value: old_ts })?
+            std.sys.Fs.set_times("$state_dir/nas/orphan.session", .At { value: old_ts }, .At { value: old_ts })?
+            std.sys.Fs.set_times("$state_dir/nas/kept.left-to-person.session", .At { value: old_ts }, .At { value: old_ts })?
+
+            kintsugi.alerts.AlertStore.prune_old_tries(2_000_000)
+            kintsugi.alerts.AlertStore.prune_unused_sessions(2_000_000 * NS_PER_SEC)
+
+            assert kintsugi.alerts.AlertStore.count_agent_tries(key) == 1
+            assert !kintsugi.alerts.AlertStore.file_exists("nas/orphan.session")
+            assert kintsugi.alerts.AlertStore.file_exists("nas/kept.left-to-person.session")
+            assert kintsugi.alerts.AlertStore.list_problem_dirs("nas") == [key.clone()]
+
+            kintsugi.alerts.AlertStore.remove_problem_dir(key)
+            assert !kintsugi.alerts.AlertStore.problem_dir_exists(key)
+        }
+    }
+}

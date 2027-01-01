@@ -1,0 +1,34 @@
+namespace kintsugi.probes
+
+@derive(std.Json)
+pub struct WorkaroundEntry {
+    pub name: str
+    pub scope: str
+    pub hosts: Vec<str>
+    pub act: Vec<str>
+}
+
+pub service WorkaroundsHost {
+    fn fetch_latest_commit(configuration: str) -> str fails { kintsugi.common.Trouble };
+    fn run_kin_in_clean_checkout(configuration: str, revision: str, kin_command: str) -> str fails { kintsugi.common.Trouble };
+    fn write_stdout(line: str) fails { kintsugi.common.Trouble };
+    fn write_stderr(line: str);
+}
+
+pub fn format_workaround_entry(entry: WorkaroundEntry) -> str {
+    let hosts = std.text.join(entry.hosts, ", ")
+    let actions = std.text.join(entry.act, "\n\n")
+    "## ${entry.name} ($hosts, ${entry.scope})\n\n$actions\n"
+}
+
+pub fn run_workarounds_probe(configuration: str, kin_command: str) needs { WorkaroundsHost } fails { kintsugi.common.Trouble } {
+    let latest = WorkaroundsHost.fetch_latest_commit(configuration)?
+    let json = WorkaroundsHost.run_kin_in_clean_checkout(configuration, latest, kin_command)?
+    let entries = std.json.decode<Vec<WorkaroundEntry>>(json) catch {
+        e => fail kintsugi.common.trouble("could not parse workarounds JSON: ${e.format()}"),
+    }
+    for entry in entries {
+        WorkaroundsHost.write_stderr(format_workaround_entry(entry))
+    }
+    WorkaroundsHost.write_stdout("${entries.len()}")?
+}

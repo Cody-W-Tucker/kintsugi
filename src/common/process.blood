@@ -1,0 +1,44 @@
+namespace kintsugi.common
+
+const SECOND_NS: u64 = 1_000_000_000
+
+pub struct CommandOutput {
+    pub exit_code: u8
+    pub trimmed_stdout: str
+}
+
+pub fn run_command_with_stdin(program: str, args: [str], stdin_input: str, timeout_seconds: u64) -> CommandOutput needs { std.sys.Process } fails { Trouble } {
+    let cmd = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd.stderr = std.sys.Stream.Inherit
+    std.sys.timeout(mut cmd, timeout_seconds * SECOND_NS)
+    let child = std.sys.spawn_stdin(cmd) catch {
+        e => fail trouble("could not start $program: $e"),
+    }
+    child.write_all(std.bytes.of_str(stdin_input)) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .BrokenPipe) {
+            std.sys.PipeChild.abort(move child)
+            fail trouble("could not write to $program")
+        },
+    }
+    let out = std.sys.PipeChild.close(move child) catch {
+        e => fail trouble("$program did not finish: $e"),
+    }
+    if out.timed_out {
+        fail trouble("$program ran longer than $timeout_seconds seconds")
+    }
+    match out.status {
+        .Code { code } => CommandOutput { exit_code: code, trimmed_stdout: out.stdout.trim() },
+        _ => fail trouble("$program was killed"),
+    }
+}
+
+pub fn run_command_expecting_success(program: str, args: [str], stdin_input: str, timeout_seconds: u64) -> str needs { std.sys.Process } fails { Trouble } {
+    let done = run_command_with_stdin(program, args, stdin_input, timeout_seconds)?
+    if done.exit_code != 0 {
+        fail trouble("$program exited with ${done.exit_code}")
+    }
+    done.trimmed_stdout
+}

@@ -34,7 +34,7 @@ flowchart TB
 | --- | --- | --- |
 | Need | Experience plus optional alerts, objectives, locations, components, and a parent need | [nix/needs.nix](../../nix/needs.nix) |
 | Objectives and alerts | Each names a reading, a target or expression, a summary, and a runbook; `notifyOnly` makes it tell the person instead of starting an agent | [nix/needs.nix](../../nix/needs.nix) |
-| Probe indicator | A program run on an interval or when its `onChange` text changes, printing one number, or nothing, or failing | [nix/needs.nix](../../nix/needs.nix) |
+| Probe indicator | A program run on an interval or when its `onChange` text changes, printing one number, or nothing, or failing | [nix/needs.nix](../../nix/needs.nix), [src/probes/](../../src/probes/) |
 | Skill | How an agent declares a need and turns it into monitoring | [skills/kintsugi-needs/](../../skills/kintsugi-needs/) |
 
 ## Need
@@ -71,6 +71,7 @@ A probe objective runs a program on an interval or when a named text changes, in
 - A failed `onChange` run is tried again at the next tick.
 - **What comes out:** a reading Prometheus compares with the target, exactly as for a query objective.
 - **What it relies on:** the default module, whose timers run due programs, and an enabled node exporter carrying its reading.
+- Nix timers run the Blood runner through a thin wrapper, dispatched as `kintsugi probe`.
 - Printing nothing means no activity: there is no reading, and so no alert.
 - Failing, or printing anything but one number, means it could not tell: the last reading is kept.
 - If that goes on, a `<objective>-unclear` alert follows with the objective's `notifyOnly` setting, and evaluation refuses that name for another alert or objective.

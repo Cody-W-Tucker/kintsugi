@@ -8,6 +8,7 @@ let
   inherit (lib) mkOption types;
 
   cfg = config.services.kintsugi;
+  kintsugiBin = import ./kintsugi-bin.nix { inherit pkgs; };
 
   duration = types.strMatching "([0-9]+(ms|[smhdwy]))+";
 
@@ -182,7 +183,6 @@ let
   ) needEntries;
 
   probeDirectory = "/var/lib/kintsugi/probes";
-  probeScript = builtins.readFile ./escalate/probe.sh;
 
   probes = lib.mergeAttrsList (
     lib.concatMap (
@@ -227,12 +227,11 @@ let
             }absent(${lastRun})";
             command = pkgs.writeShellApplication {
               name = unit;
-              inherit excludeShellChecks;
-              runtimeInputs = [
-                pkgs.coreutils
-                pkgs.gnused
-                pkgs.util-linux
+              excludeShellChecks = [
+                "SC2089"
+                "SC2090"
               ];
+              runtimeInputs = [ ];
               runtimeEnv = {
                 PROBE_DIR = probeDirectory;
                 UNIT = unit;
@@ -248,7 +247,9 @@ let
                 TICK_SECONDS = toString tickSeconds;
                 TIMEOUT_SECONDS = toString timeoutSeconds;
               };
-              text = probeScript;
+              text = ''
+                exec ${lib.getExe kintsugiBin} probe "$@"
+              '';
             };
           };
       }) (probesOf entry.need)
@@ -302,24 +303,6 @@ let
     MONITORING_DOWN = "Monitoring on ${config.networking.hostName} has stopped answering. Other problems will go unnoticed until it is back.";
   };
 
-  runtimeInputs = [
-    pkgs.coreutils
-    pkgs.jq
-    pkgs.util-linux
-    pkgs.findutils
-    pkgs.gnugrep
-    pkgs.curl
-  ];
-
-  excludeShellChecks = [
-    "SC2016"
-    "SC2089"
-    "SC2090"
-    "SC2329"
-  ];
-
-  commonScript = builtins.readFile ./escalate/common.sh;
-
   baseEnv = notifications // {
     NOTIFY_COMMAND = cfg.notify.command;
     INSTRUCTIONS = cfg.instructions;
@@ -331,53 +314,65 @@ let
 
   escalate = pkgs.writeShellApplication {
     name = "escalate";
-    inherit runtimeInputs excludeShellChecks;
+    runtimeInputs = [ ];
     runtimeEnv = baseEnv // {
       NEEDS_FILE = "${needsFile}";
     };
-    text = commonScript + builtins.readFile ./escalate/escalate.sh;
+    text = ''
+      exec ${lib.getExe kintsugiBin} escalate "$@"
+    '';
   };
 
   needsFile = pkgs.writeText "kintsugi-needs.json" (builtins.toJSON needData);
 
   repairSessions = pkgs.writeShellApplication {
     name = "kintsugi-repair-sessions";
-    inherit runtimeInputs excludeShellChecks;
+    runtimeInputs = [ ];
     runtimeEnv = baseEnv // {
       ESCALATE_STATE_DIR = "/var/lib/kintsugi/escalate";
       AGENT_COMMAND = cfg.agent.command;
       AGENT_DIRECTORY = cfg.agent.directory;
       SERVICE_NAME = "kintsugi-repair-sessions";
     };
-    text = commonScript + builtins.readFile ./escalate/repair-sessions.sh;
+    text = ''
+      exec ${lib.getExe kintsugiBin} repair-sessions "$@"
+    '';
   };
 
   escalateAlerts = pkgs.writeShellApplication {
     name = "kintsugi-escalate-alerts";
-    inherit runtimeInputs excludeShellChecks;
+    runtimeInputs = [ pkgs.curl ];
     runtimeEnv = baseEnv // {
       HOST_NAME = config.networking.hostName;
       PROMETHEUS_API = "${lib.removeSuffix "/" cfg.prometheus.url}/api/v1";
       ESCALATE_STATE_DIR = "/var/lib/kintsugi/escalate";
     };
-    text = commonScript + builtins.readFile ./escalate/escalate-alerts.sh;
+    text = ''
+      exec ${lib.getExe kintsugiBin} escalate-alerts "$@"
+    '';
   };
 
-  kin = import ./kin { inherit pkgs; };
+  kin = import ./kin {
+    inherit pkgs;
+    kintsugi = kintsugiBin;
+  };
 
   workaroundsToActOn = pkgs.writeShellApplication {
     name = "workarounds-to-act-on";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.git
-      pkgs.jq
-      kin
-    ];
-    runtimeEnv.CONFIGURATION = cfg.agent.directory;
-    text = builtins.readFile ./escalate/workarounds.sh;
+    runtimeInputs = [ pkgs.git ];
+    runtimeEnv = {
+      CONFIGURATION = cfg.agent.directory;
+      KIN_COMMAND = lib.getExe kin;
+    };
+    text = ''
+      exec ${lib.getExe kintsugiBin} workarounds-probe "$@"
+    '';
   };
 
-  protocolPackages = import ./protocols { inherit pkgs; };
+  protocolPackages = import ./protocols {
+    inherit pkgs;
+    kintsugi = kintsugiBin;
+  };
   packageConflict = cfg.protocols.package-conflict;
   packageConflictWatched = packageConflict.units ++ lib.attrNames packageConflict.updates;
   packageConflictRetry = "kintsugi-package-conflict-retry";
@@ -396,7 +391,6 @@ let
   );
   packageConflictCommand = pkgs.writeShellApplication {
     name = "kintsugi-package-conflict";
-    inherit excludeShellChecks;
     runtimeEnv = {
       AGENT_COMMAND = cfg.agent.command;
       NOTIFY_COMMAND = cfg.notify.command;

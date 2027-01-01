@@ -1,0 +1,656 @@
+namespace kintsugi.sessions.tests
+
+priv const NS_PER_SEC: i64 = 1_000_000_000
+priv const BASE_TIME_S: i64 = 1_775_811_900
+
+priv struct HarnessState {
+    mono_ns: u64
+    wall_ns: i64
+    asked_by_session: Map<str, Vec<kintsugi.escalate.BoardTask>>
+    asked_fails: bool = false
+    next_ask: kintsugi.escalate.AskOutcome = .Created { task_id: "fail-task-1" }
+    done_ok: bool = true
+    post_ok: bool = true
+    next_agent_result: kintsugi.sessions.AgentResult
+    invocations: Vec<kintsugi.sessions.AgentInvocation>
+    events: Vec<str>
+}
+
+priv service Harness {
+    fn set_wall_s(seconds: i64);
+    fn set_asked(session: str, move tasks: Vec<kintsugi.escalate.BoardTask>);
+    fn set_asked_fails(fails: bool);
+    fn set_ask_outcome(move outcome: kintsugi.escalate.AskOutcome);
+    fn set_done_ok(ok: bool);
+    fn set_post_ok(ok: bool);
+    fn set_agent_result(succeeded: bool, stdout: str);
+    fn take_invocations() -> Vec<kintsugi.sessions.AgentInvocation>;
+    fn take_events() -> Vec<str>;
+}
+
+priv fn new_harness_state() -> std.sync.Shared<std.sync.Mutex<HarnessState>> {
+    std.sync.Shared.new_mutex<HarnessState>(HarnessState {
+        mono_ns: 0,
+        wall_ns: BASE_TIME_S * NS_PER_SEC,
+        asked_by_session: Map.new<str, Vec<kintsugi.escalate.BoardTask>>(),
+        next_agent_result: kintsugi.sessions.AgentResult { succeeded: true, stdout: "Fixed it.\n" },
+        invocations: [],
+        events: [],
+    })
+}
+
+priv layer ScriptedSessionEnv(move state: std.sync.Shared<std.sync.Mutex<HarnessState>>):
+    std.sys.Clock,
+    kintsugi.escalate.Board,
+    kintsugi.sessions.AgentExecutor,
+    Harness
+{
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<HarnessState, u64>(state, |mut st: HarnessState| -> u64 {
+            st.mono_ns
+        })
+    }
+
+    fn wall() -> std.time.Timestamp {
+        std.sync.Shared.with_mutex<HarnessState, std.time.Timestamp>(state, |mut st: HarnessState| -> std.time.Timestamp {
+            let current = st.wall_ns
+            st.wall_ns += 1
+            std.time.Timestamp { ns: current }
+        })
+    }
+
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+
+    fn sleep(d: std.time.Duration) {
+        std.sync.Shared.with_mutex<HarnessState, ()>(state, |mut st: HarnessState| {
+            if d.ns > 0 {
+                st.mono_ns += d.ns.to_u64()
+            }
+        })
+    }
+
+    fn ask(session: str, title: str, details: str, quiet: bool) -> kintsugi.escalate.AskOutcome {
+        std.sync.Shared.with_mutex<HarnessState, kintsugi.escalate.AskOutcome>(state, |mut st: HarnessState| -> kintsugi.escalate.AskOutcome {
+            let flag = if quiet { "quiet" } else { "loud" }
+            st.events.push("ask|$flag|$session|$title|$details")
+            st.next_ask.clone()
+        })
+    }
+
+    fn done(session: str, task_id: str) -> bool {
+        std.sync.Shared.with_mutex<HarnessState, bool>(state, |mut st: HarnessState| -> bool {
+            st.events.push("done|$session|$task_id")
+            st.done_ok
+        })
+    }
+
+    fn asked(session: str) -> Vec<kintsugi.escalate.BoardTask> fails { kintsugi.common.Trouble } {
+        let failed = std.sync.Shared.with_mutex<HarnessState, bool>(state, |mut st: HarnessState| -> bool {
+            st.asked_fails
+        })
+        if failed {
+            fail kintsugi.common.trouble("asked failed")
+        }
+        std.sync.Shared.with_mutex<HarnessState, Vec<kintsugi.escalate.BoardTask>>(state, |mut st: HarnessState| -> Vec<kintsugi.escalate.BoardTask> {
+            st.asked_by_session.lookup(session) ?? []
+        })
+    }
+
+    fn post(session: str, channel: str, message: str) -> bool {
+        std.sync.Shared.with_mutex<HarnessState, bool>(state, |mut st: HarnessState| -> bool {
+            st.events.push("post|$session|$channel|$message")
+            st.post_ok
+        })
+    }
+
+    fn run(invocation: kintsugi.sessions.AgentInvocation) -> kintsugi.sessions.AgentResult {
+        std.sync.Shared.with_mutex<HarnessState, kintsugi.sessions.AgentResult>(state, |mut st: HarnessState| -> kintsugi.sessions.AgentResult {
+            st.invocations.push(invocation.clone())
+            st.next_agent_result.clone()
+        })
+    }
+
+    fn set_wall_s(seconds: i64) {
+        std.sync.Shared.with_mutex<HarnessState, ()>(state, |mut st: HarnessState| {
+            st.wall_ns = seconds * NS_PER_SEC
+        })
+    }
+
+    fn set_asked(session: str, move tasks: Vec<kintsugi.escalate.BoardTask>) {
+        std.sync.Shared.with_mutex<HarnessState, ()>(state, |mut st: HarnessState| {
+            st.asked_by_session.insert(session.clone(), move tasks)
+        })
+    }
+
+    fn set_asked_fails(fails: bool) {
+        std.sync.Shared.with_mutex<HarnessState, ()>(state, |mut st: HarnessState| {
+            st.asked_fails = fails
+        })
+    }
+
+    fn set_ask_outcome(move outcome: kintsugi.escalate.AskOutcome) {
+        std.sync.Shared.with_mutex<HarnessState, ()>(state, |mut st: HarnessState| {
+            st.next_ask = move outcome
+        })
+    }
+
+    fn set_done_ok(ok: bool) {
+        std.sync.Shared.with_mutex<HarnessState, ()>(state, |mut st: HarnessState| {
+            st.done_ok = ok
+        })
+    }
+
+    fn set_post_ok(ok: bool) {
+        std.sync.Shared.with_mutex<HarnessState, ()>(state, |mut st: HarnessState| {
+            st.post_ok = ok
+        })
+    }
+
+    fn set_agent_result(succeeded: bool, stdout: str) {
+        std.sync.Shared.with_mutex<HarnessState, ()>(state, |mut st: HarnessState| {
+            st.next_agent_result = kintsugi.sessions.AgentResult {
+                succeeded,
+                stdout: stdout.clone(),
+            }
+        })
+    }
+
+    fn take_invocations() -> Vec<kintsugi.sessions.AgentInvocation> {
+        std.sync.Shared.with_mutex<HarnessState, Vec<kintsugi.sessions.AgentInvocation>>(state, |mut st: HarnessState| -> Vec<kintsugi.sessions.AgentInvocation> {
+            let out = st.invocations.clone()
+            st.invocations.clear()
+            out
+        })
+    }
+
+    fn take_events() -> Vec<str> {
+        std.sync.Shared.with_mutex<HarnessState, Vec<str>>(state, |mut st: HarnessState| -> Vec<str> {
+            let out = st.events.clone()
+            st.events.clear()
+            out
+        })
+    }
+}
+
+priv fn make_config(root: str) -> kintsugi.sessions.Config {
+    kintsugi.sessions.Config {
+        repair_dir: "$root/repair",
+        escalate_state_dir: "$root/state",
+        agent_command: "/bin/repair-agent",
+        agent_directory: "$root/repo",
+        protocols_dir: "$root/protocols",
+        instructions: "HOST INSTRUCTIONS",
+        no_agent: "No agent could do this:",
+        remind_seconds: 86400,
+        service_name: "kintsugi-repair-sessions",
+        poll_seconds: 1,
+    }
+}
+
+priv fn write_executable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.ReadWriteCreateTrunc, 493u32)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\n"))?
+}
+
+priv fn list_prompts(session_dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(session_dir)? {
+        if entry.name.starts_with("prompt-") {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort()
+    names
+}
+
+priv fn set_old_mtime(path: str, epoch_seconds: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ts = std.sys.FileTime.At { value: std.time.Timestamp { ns: epoch_seconds * NS_PER_SEC } }
+    std.sys.Fs.set_times(path, ts, ts)?
+}
+
+test "collect_replies delivers answered dismissed deleted and ignores quiet dismissed with seen dedup" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-sess-replies-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let cfg = make_config(root)
+        let session = "ses_kintsugi_1"
+        let session_dir = "${cfg.repair_dir}/$session"
+        std.sys.Fs.make_dir_all(session_dir)?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_asked(session, [
+                kintsugi.escalate.BoardTask {
+                    id: "1",
+                    title: "Reboot host?",
+                    state: "closed",
+                    closed_reason: .Some("answered"),
+                    quiet: false,
+                    answer: .Some("Yes, reboot now."),
+                },
+                kintsugi.escalate.BoardTask {
+                    id: "2",
+                    title: "Deleted answer?",
+                    state: "closed",
+                    closed_reason: .Some("answered"),
+                    quiet: false,
+                    answer: .None,
+                },
+                kintsugi.escalate.BoardTask {
+                    id: "3",
+                    title: "Delete snapshots?",
+                    state: "closed",
+                    closed_reason: .Some("dismissed"),
+                    quiet: false,
+                    answer: .None,
+                },
+                kintsugi.escalate.BoardTask {
+                    id: "4",
+                    title: "Quiet notice",
+                    state: "closed",
+                    closed_reason: .Some("dismissed"),
+                    quiet: true,
+                    answer: .None,
+                },
+            ])
+            kintsugi.sessions.collect_replies(session, cfg)
+
+            let prompts = list_prompts(session_dir)?
+            assert prompts.len() == 3
+            assert std.sys.Fs.read_text("$session_dir/${prompts[0]}")?
+                == "The person answered \"Reboot host?\":\nYes, reboot now.\n\nHOST INSTRUCTIONS\n"
+            assert std.sys.Fs.read_text("$session_dir/${prompts[1]}")?
+                == "The person answered \"Deleted answer?\":\nThe answer was deleted. Ask again.\n\nHOST INSTRUCTIONS\n"
+            assert std.sys.Fs.read_text("$session_dir/${prompts[2]}")?
+                == "The person dismissed \"Delete snapshots?\" without answering. Do not do what it asked about.\n\nHOST INSTRUCTIONS\n"
+            assert std.sys.Fs.exists("$session_dir/seen-1")?
+            assert std.sys.Fs.exists("$session_dir/seen-2")?
+            assert std.sys.Fs.exists("$session_dir/seen-3")?
+            assert std.sys.Fs.exists("$session_dir/seen-4")?
+
+            kintsugi.sessions.collect_replies(session, cfg)
+            assert list_prompts(session_dir)?.len() == 3
+        }
+    }
+}
+
+test "collect_replies GC keeps referenced open or recent sessions and removes stale ones" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-sess-gc-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let cfg = make_config(root)
+        let old_time = BASE_TIME_S - (10 * 86400)
+        let recent_time = BASE_TIME_S - (2 * 86400)
+
+        let stale_sess = "ses_kintsugi_stale"
+        let stale_dir = "${cfg.repair_dir}/$stale_sess"
+        std.sys.Fs.make_dir_all(stale_dir)?
+        std.sys.write_text("$stale_dir/seen-1", "")?
+        set_old_mtime("$stale_dir/seen-1", old_time)?
+        set_old_mtime(stale_dir, old_time)?
+
+        let ref_sess = "ses_kintsugi_ref"
+        let ref_dir = "${cfg.repair_dir}/$ref_sess"
+        std.sys.Fs.make_dir_all(ref_dir)?
+        set_old_mtime(ref_dir, old_time)?
+        std.sys.Fs.make_dir_all("${cfg.escalate_state_dir}/nas/disk-full-abc")?
+        std.sys.write_text("${cfg.escalate_state_dir}/nas/disk-full-abc.session", "$ref_sess\n")?
+
+        let open_sess = "ses_kintsugi_open"
+        let open_dir = "${cfg.repair_dir}/$open_sess"
+        std.sys.Fs.make_dir_all(open_dir)?
+        set_old_mtime(open_dir, old_time)?
+
+        let recent_sess = "ses_kintsugi_recent"
+        let recent_dir = "${cfg.repair_dir}/$recent_sess"
+        std.sys.Fs.make_dir_all(recent_dir)?
+        set_old_mtime(recent_dir, recent_time)?
+
+        let unref_sess = "ses_kintsugi_unref"
+        let unref_dir = "${cfg.repair_dir}/$unref_sess"
+        std.sys.Fs.make_dir_all(unref_dir)?
+        set_old_mtime(unref_dir, old_time)?
+        std.sys.write_text("${cfg.escalate_state_dir}/nas/gone-problem.session", "$unref_sess\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_wall_s(BASE_TIME_S)
+            Harness.set_asked(open_sess, [kintsugi.escalate.BoardTask {
+                id: "9",
+                title: "Still waiting",
+                state: "open",
+                closed_reason: .None,
+                quiet: false,
+                answer: .None,
+            }])
+
+            Harness.set_asked_fails(true)
+            kintsugi.sessions.collect_replies(stale_sess, cfg)
+            assert std.sys.Fs.exists(stale_dir)?
+
+            Harness.set_asked_fails(false)
+            kintsugi.sessions.collect_replies(stale_sess, cfg)
+            kintsugi.sessions.collect_replies(ref_sess, cfg)
+            kintsugi.sessions.collect_replies(open_sess, cfg)
+            kintsugi.sessions.collect_replies(recent_sess, cfg)
+            kintsugi.sessions.collect_replies(unref_sess, cfg)
+
+            assert !std.sys.Fs.exists(stale_dir)?
+            assert std.sys.Fs.exists(ref_dir)?
+            assert std.sys.Fs.exists(open_dir)?
+            assert std.sys.Fs.exists(recent_dir)?
+            assert !std.sys.Fs.exists(unref_dir)?
+
+            let long_remind_cfg = kintsugi.sessions.Config {
+                repair_dir: cfg.repair_dir.clone(),
+                escalate_state_dir: cfg.escalate_state_dir.clone(),
+                agent_command: cfg.agent_command.clone(),
+                agent_directory: cfg.agent_directory.clone(),
+                protocols_dir: cfg.protocols_dir.clone(),
+                instructions: cfg.instructions.clone(),
+                no_agent: cfg.no_agent.clone(),
+                remind_seconds: 10 * 86400,
+                service_name: cfg.service_name.clone(),
+                poll_seconds: cfg.poll_seconds,
+            }
+            let nine_days_sess = "ses_kintsugi_9d"
+            let nine_days_dir = "${cfg.repair_dir}/$nine_days_sess"
+            std.sys.Fs.make_dir_all(nine_days_dir)?
+            set_old_mtime(nine_days_dir, BASE_TIME_S - (9 * 86400))?
+            kintsugi.sessions.collect_replies(nine_days_sess, long_remind_cfg)
+            assert std.sys.Fs.exists(nine_days_dir)?
+        }
+    }
+}
+
+test "run_agent runs ordinary prompt removes consumed files prints and posts summary" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-sess-ord-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let cfg = make_config(root)
+        let session = "ses_kintsugi_ord"
+        let session_dir = "${cfg.repair_dir}/$session"
+        std.sys.Fs.make_dir_all(session_dir)?
+        std.sys.write_text("$session_dir/prompt-1", "Disk is full. Clean /tmp.\n")?
+        std.sys.write_text("$session_dir/prompt-2", "Extra note.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_agent_result(true, "Freed 12 GB in /tmp.\n")
+            assert kintsugi.sessions.run_agent(session, cfg)
+
+            let invs = Harness.take_invocations()
+            assert invs.len() == 1
+            assert invs[0].program == "/bin/repair-agent"
+            assert invs[0].args == [session.clone()]
+            assert invs[0].working_dir == "$root/repo"
+            assert invs[0].stdin_text == "Disk is full. Clean /tmp.\nExtra note."
+            assert invs[0].timeout_seconds == 14400
+            assert invs[0].subject == ""
+
+            assert list_prompts(session_dir)?.is_empty()
+            assert std.sys.Stdio.Capture.stdout_text()? == "Freed 12 GB in /tmp.\n"
+
+            let events = Harness.take_events()
+            assert events.len() == 1
+            assert events[0] == "post|$session|repairs|**Disk is full**\n\nFreed 12 GB in /tmp.\n"
+        }
+    }
+}
+
+test "run_agent handles protocol run handoff creation quiet task close and follow-up handoff" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-sess-proto-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let cfg = make_config(root)
+        std.sys.Fs.make_dir_all(cfg.protocols_dir)?
+        write_executable("${cfg.protocols_dir}/package-conflict")?
+
+        let session = "ses_kintsugi_proto"
+        let session_dir = "${cfg.repair_dir}/$session"
+        std.sys.Fs.make_dir_all(session_dir)?
+        std.sys.write_text("$session_dir/protocol", "package-conflict\n")?
+        std.sys.write_text("$session_dir/protocol-task", "1\n")?
+        std.sys.write_text("$session_dir/subject", "inputs@own.service\n")?
+        std.sys.write_text("$session_dir/prompt-1", "The overnight build failed.\nFix it carefully.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_agent_result(true, "I asked the person.\n")
+            assert kintsugi.sessions.run_agent(session, cfg)
+
+            let invs = Harness.take_invocations()
+            assert invs.len() == 1
+            assert invs[0].program == "${cfg.protocols_dir}/package-conflict"
+            assert invs[0].args == ["repair", session.clone()]
+            assert invs[0].timeout_seconds == 0
+            assert invs[0].subject == "inputs@own.service"
+
+            assert !std.sys.Fs.exists("$session_dir/protocol")?
+            assert !std.sys.Fs.exists("$session_dir/protocol-task")?
+            let handoff = std.sys.Fs.read_text("$session_dir/handoff")?
+            assert handoff == "The overnight build failed.\nFix it carefully.\n\nWhat happened so far:\nI asked the person.\n"
+
+            let events = Harness.take_events()
+            assert events.len() == 2
+            assert events[0] == "done|$session|1"
+            assert events[1].starts_with("post|$session|repairs|**The overnight build failed.**")
+
+            std.sys.write_text("$session_dir/prompt-2", "The person answered \"What now?\":\nFree some space\n\nHOST INSTRUCTIONS\n")?
+            Harness.set_agent_result(true, "The agent took over.\n")
+            assert kintsugi.sessions.run_agent(session, cfg)
+
+            let follow_invs = Harness.take_invocations()
+            assert follow_invs.len() == 1
+            assert follow_invs[0].program == "/bin/repair-agent"
+            assert follow_invs[0].args == [session.clone()]
+            assert follow_invs[0].timeout_seconds == 14400
+            assert follow_invs[0].stdin_text.contains("The overnight build failed.")
+            assert follow_invs[0].stdin_text.contains("What happened so far:\nI asked the person.")
+            assert follow_invs[0].stdin_text.contains("Free some space")
+            assert follow_invs[0].stdin_text.contains("HOST INSTRUCTIONS")
+            assert !std.sys.Fs.exists("$session_dir/handoff")?
+        }
+    }
+}
+
+test "run_agent routes failure asks for ordinary vs protocol and handles fallback vs hard failure" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-sess-fail-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let cfg = make_config(root)
+
+        let ord_sess = "ses_kintsugi_fail_ord"
+        let ord_dir = "${cfg.repair_dir}/$ord_sess"
+        std.sys.Fs.make_dir_all(ord_dir)?
+        std.sys.write_text("$ord_dir/prompt-1", "Service crashed. Restart failed.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_wall_s(BASE_TIME_S)
+            Harness.set_agent_result(false, "partial trace\n")
+            Harness.set_ask_outcome(.Created { task_id: "f-1" })
+            assert kintsugi.sessions.run_agent(ord_sess, cfg)
+
+            let events = Harness.take_events()
+            assert events.len() == 2
+            assert events[0].starts_with("ask|loud|repair-failed|No agent could do this: Service crashed|")
+            assert events[0].contains("The agent stopped with an error at ")
+            assert events[0].contains("To see why: journalctl -u kintsugi-repair-sessions. Answers here do not start an agent.")
+            assert events[1].contains("No agent could do this: The agent stopped with an error.\n\npartial trace")
+        }
+
+        let ho_sess = "ses_kintsugi_fail_ho"
+        let ho_dir = "${cfg.repair_dir}/$ho_sess"
+        std.sys.Fs.make_dir_all(ho_dir)?
+        std.sys.write_text("$ho_dir/handoff", "Prior context.\n")?
+        std.sys.write_text("$ho_dir/prompt-1", "Follow-up answer.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_agent_result(false, "")
+            Harness.set_ask_outcome(.Created { task_id: "f-2" })
+            assert kintsugi.sessions.run_agent(ho_sess, cfg)
+            let events = Harness.take_events()
+            assert events[0].starts_with("ask|loud|$ho_sess|No agent could do this: Prior context.|")
+            assert !events[0].contains("Answers here do not start an agent.")
+            assert std.sys.Fs.exists("$ho_dir/handoff")?
+
+            std.sys.write_text("$ho_dir/prompt-2", "Retry answer.\n")?
+            Harness.set_ask_outcome(.FallbackOnly { task_id: "" })
+            assert kintsugi.sessions.run_agent(ho_sess, cfg)
+            assert !std.sys.Fs.exists("$ho_dir/handoff")?
+            assert !std.sys.Stdio.Capture.stderr_text()?.contains("was not notified")
+        }
+
+        std.sys.Fs.make_dir_all(cfg.protocols_dir)?
+        write_executable("${cfg.protocols_dir}/package-conflict")?
+        let proto_fail_sess = "ses_kintsugi_fail_proto"
+        let proto_fail_dir = "${cfg.repair_dir}/$proto_fail_sess"
+        std.sys.Fs.make_dir_all(proto_fail_dir)?
+        std.sys.write_text("$proto_fail_dir/protocol", "package-conflict\n")?
+        std.sys.write_text("$proto_fail_dir/protocol-task", "21\n")?
+        std.sys.write_text("$proto_fail_dir/prompt-1", "Build failed.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_agent_result(false, "boom\n")
+            Harness.set_ask_outcome(.Created { task_id: "pf-1" })
+            assert kintsugi.sessions.run_agent(proto_fail_sess, cfg)
+            let events = Harness.take_events()
+            assert events[0].starts_with("ask|loud|$proto_fail_sess|No agent could do this: Build failed.|")
+            assert !events[0].contains("Answers here do not start an agent.")
+            assert events[1] == "done|$proto_fail_sess|21"
+            assert std.sys.Fs.exists("$proto_fail_dir/handoff")?
+            assert !std.sys.Fs.exists("$proto_fail_dir/protocol")?
+            assert !std.sys.Fs.exists("$proto_fail_dir/protocol-task")?
+        }
+
+        let proto_fail_notask = "ses_kintsugi_fail_proto_notask"
+        let proto_fail_notask_dir = "${cfg.repair_dir}/$proto_fail_notask"
+        std.sys.Fs.make_dir_all(proto_fail_notask_dir)?
+        std.sys.write_text("$proto_fail_notask_dir/protocol", "package-conflict\n")?
+        std.sys.write_text("$proto_fail_notask_dir/prompt-1", "Build failed.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_agent_result(false, "")
+            Harness.set_ask_outcome(.Failed { task_id: .None })
+            assert !kintsugi.sessions.run_agent(proto_fail_notask, cfg)
+            assert !std.sys.Fs.exists("$proto_fail_notask_dir/handoff")?
+        }
+
+        let hard_sess = "ses_kintsugi_hard"
+        let hard_dir = "${cfg.repair_dir}/$hard_sess"
+        std.sys.Fs.make_dir_all(hard_dir)?
+        std.sys.write_text("$hard_dir/prompt-1", "Hard fail.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_agent_result(false, "")
+            Harness.set_ask_outcome(.Failed { task_id: .Some("f-partial") })
+            assert !kintsugi.sessions.run_agent(hard_sess, cfg)
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("task f-partial was created for $hard_sess, but the person was not notified")
+            std.sys.Stdio.Capture.clear_stderr()
+
+            std.sys.write_text("$hard_dir/prompt-2", "Hard fail no id.\n")?
+            Harness.set_ask_outcome(.Failed { task_id: .None })
+            Harness.set_post_ok(false)
+            assert !kintsugi.sessions.run_agent(hard_sess, cfg)
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("could not post $hard_sess's summary to the repairs channel")
+            assert err.contains("no task could be created for $hard_sess's failed repair, and the person was not notified")
+        }
+    }
+}
+
+test "run_agent falls back to ordinary agent with instructions when protocol file is missing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-sess-noproto-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let cfg = make_config(root)
+        let session = "ses_kintsugi_noproto"
+        let session_dir = "${cfg.repair_dir}/$session"
+        std.sys.Fs.make_dir_all(session_dir)?
+        std.sys.write_text("$session_dir/protocol", "missing-proto\n")?
+        std.sys.write_text("$session_dir/protocol-task", "11\n")?
+        std.sys.write_text("$session_dir/prompt-1", "Something broke.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            Harness.set_agent_result(true, "")
+            Harness.set_done_ok(false)
+            assert kintsugi.sessions.run_agent(session, cfg)
+
+            let invs = Harness.take_invocations()
+            assert invs.len() == 1
+            assert invs[0].program == "/bin/repair-agent"
+            assert invs[0].stdin_text == "Something broke.\n\nHOST INSTRUCTIONS"
+            assert std.sys.Stdio.Capture.stdout_text()? == "The agent finished without a summary.\n"
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("could not close task 11 of $session")
+        }
+    }
+}
+
+test "handle_session skips locked session and processes unlocked session" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-sess-lock-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let cfg = make_config(root)
+        let session = "ses_kintsugi_locked"
+        let session_dir = "${cfg.repair_dir}/$session"
+        std.sys.Fs.make_dir_all(session_dir)?
+        std.sys.write_text("$session_dir/prompt-1", "Locked prompt.\n")?
+
+        provide { std.sys.Stdio.Capture, ScriptedSessionEnv(new_harness_state()) } {
+            std.sys.Fs.with_lock("$session_dir/lock", std.os.FlockMode.Exclusive, || {
+                kintsugi.sessions.handle_session(session, cfg)
+            })?
+            assert Harness.take_invocations().is_empty()
+            assert list_prompts(session_dir)?.len() == 1
+
+            kintsugi.sessions.handle_session(session, cfg)
+            assert Harness.take_invocations().len() == 1
+            assert list_prompts(session_dir)?.is_empty()
+        }
+    }
+}
+
+priv layer RecordingWorker(
+    move handled: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
+): kintsugi.sessions.SessionWorker {
+    fn handle(session: str) {
+        std.sync.Shared.with_mutex<Vec<str>, ()>(handled, |mut list: Vec<str>| {
+            list.push(session.clone())
+        })
+    }
+}
+
+test "run_daemon dispatches all session directories concurrently and joins cleanly" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-sess-daemon-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let repair_dir = "$root/repair"
+        std.sys.Fs.make_dir_all("$repair_dir/ses_kintsugi_a")?
+        std.sys.Fs.make_dir_all("$repair_dir/ses_kintsugi_b")?
+        std.sys.Fs.make_dir_all("$repair_dir/not_a_session")?
+
+        let recorded = std.sync.Shared.new_mutex<Vec<str>>([])
+        let recorded_reader = recorded.share()
+        defer std.sync.Shared.release_mutex(move recorded_reader)
+
+        provide {
+            std.tasks.PoolTasks,
+            ScriptedSessionEnv(new_harness_state()),
+            RecordingWorker(move recorded),
+        } {
+            kintsugi.sessions.run_daemon(repair_dir, 1, 0)?
+        }
+
+        let got = std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(recorded_reader, |mut list: Vec<str>| -> Vec<str> {
+            let copy = list.clone()
+            copy.sort()
+            copy
+        })
+        assert got == ["ses_kintsugi_a", "ses_kintsugi_b"]
+    }
+}

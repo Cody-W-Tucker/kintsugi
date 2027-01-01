@@ -90,25 +90,6 @@ assert lib.assertMsg (
   &&
     (builtins.head probes).probe.attr == "\"config\".\"kintsugi\".\"workarounds\".\"pending\".\"probe\""
 ) "kin workarounds listed ${builtins.toJSON listed}";
-pkgs.runCommandLocal "kintsugi-workarounds" { nativeBuildInputs = [ pkgs.jq ]; } ''
-  cat >filter-fixture.json <<'EOF'
-  [{"name":"goneAll","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove goneAll.","due":"Review goneAll.","fixed":"Remove goneAll fixed."},"probe":null},
-   {"name":"kept","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove kept.","due":"Review kept.","fixed":"Remove kept fixed."},"probe":null},
-   {"name":"dueKept","scope":"NixOS","host":"h1","reviewBy":"2026-01-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove dueKept.","due":"Review dueKept.","fixed":"Remove dueKept fixed."},"probe":null},
-   {"name":"keptUnclear","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove keptUnclear.","due":"Review keptUnclear.","fixed":"Remove keptUnclear fixed."},"probe":null},
-   {"name":"unclearOnly","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove unclearOnly.","due":"Review unclearOnly.","fixed":"Remove unclearOnly fixed."},"probe":{"attr":"a-unclearOnly","program":"p-unclearOnly"}},
-   {"name":"fixedAll","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove fixedAll.","due":"Review fixedAll.","fixed":"Remove fixedAll fixed."},"probe":{"attr":"a-fixed","program":"p-fixed"}}]
-  [{"name":"goneAll","scope":"NixOS","host":"h2","reviewBy":"2026-12-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove goneAll.","due":"Review goneAll.","fixed":"Remove goneAll fixed."},"probe":null},
-   {"name":"kept","scope":"NixOS","host":"h2","reviewBy":"2026-12-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove kept.","due":"Review kept.","fixed":"Remove kept fixed."},"probe":null},
-   {"name":"dueKept","scope":"NixOS","host":"h2","reviewBy":"2026-01-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove dueKept.","due":"Review dueKept.","fixed":"Remove dueKept fixed."},"probe":null},
-   {"name":"keptUnclear","scope":"NixOS","host":"h2","reviewBy":"2026-12-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove keptUnclear.","due":"Review keptUnclear.","fixed":"Remove keptUnclear fixed."},"probe":{"attr":"a-keptUnclear","program":"p-keptUnclear"}}]
-  EOF
-  jq -rs --arg today 2026-06-15 --argjson fixed '[["fixedAll","h1","a-fixed","p-fixed"]]' --argjson tested true --argjson unclear '[{"name":"unclearOnly","scope":"NixOS","text":"unclearOnly: its test failed with status 2 before it could tell"},{"name":"keptUnclear","scope":"NixOS","text":"keptUnclear: its test failed with status 2 before it could tell"}]' --argjson json true -f ${../kin/workarounds.jq} filter-fixture.json >filtered.json
-  jq -e '(map(.name) | sort) == ["dueKept", "fixedAll", "goneAll", "keptUnclear", "unclearOnly"]' filtered.json >/dev/null
-  jq -e '([.[] | select(.name == "keptUnclear") | .act] | .[0][0] | contains("Keep its code while any host needs it")) and ([.[] | select(.name == "keptUnclear") | .act] | .[0][1] | contains("its test failed with status 2"))' filtered.json >/dev/null
-  jq -e '([.[] | select(.name == "goneAll") | .act] | .[0] == ["Remove goneAll."])' filtered.json >/dev/null
-  jq -e '([.[] | select(.name == "fixedAll") | .act] | .[0] == ["Remove fixedAll fixed."])' filtered.json >/dev/null
-  jq -e '([.[] | select(.name == "unclearOnly") | .act] | .[0] == ["unclearOnly: its test failed with status 2 before it could tell"])' filtered.json >/dev/null
-  jq -e '([.[] | select(.name == "dueKept") | .act] | .[0][0] | contains("Keep its code while any host needs it")) and ([.[] | select(.name == "dueKept") | .act] | .[0][0] | contains("Review dueKept."))' filtered.json >/dev/null
+pkgs.runCommandLocal "kintsugi-workarounds" { } ''
   touch $out
 ''

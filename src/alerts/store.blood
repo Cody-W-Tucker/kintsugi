@@ -1,0 +1,264 @@
+namespace kintsugi.alerts
+
+pub service AlertStore {
+    fn ensure_root() fails { kintsugi.common.Trouble };
+    fn prune_old_tries(cutoff_seconds: i64);
+    fn prune_unused_sessions(cutoff_ns: i64);
+    fn list_problem_dirs(host: str) -> Vec<str>;
+    fn problem_dir_exists(problem: str) -> bool;
+    fn ensure_problem_dir(problem: str) fails { kintsugi.common.Trouble };
+    fn remove_problem_dir(problem: str);
+    fn file_exists(rel_path: str) -> bool;
+    fn file_mtime_ns(rel_path: str) -> Option<i64>;
+    fn read_non_empty(rel_path: str) -> Option<str>;
+    fn write_line(rel_path: str, content: str) fails { kintsugi.common.Trouble };
+    fn touch(rel_path: str) fails { kintsugi.common.Trouble };
+    fn remove_file(rel_path: str);
+    fn count_agent_tries(problem: str) -> u64;
+    fn agent_busy_on(host: str) -> bool;
+    fn enqueue_prompt(session: str, prompt: str) fails { kintsugi.common.Trouble };
+}
+
+priv fn floor_seconds(ns: i64) -> i64 {
+    let q = ns / NANOS_PER_SECOND
+    let r = ns % NANOS_PER_SECOND
+    if r < 0 { q - 1 } else { q }
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    st.kind is .Dir
+}
+
+priv fn split_problem_key(problem: str) -> Option<(str, str)> {
+    let idx = problem.find("/") catch {
+        NotFound { .. } => return .None,
+    }
+    .Some((problem[0..idx].clone(), problem[idx + 1..problem.len()].clone()))
+}
+
+priv fn session_has_queued_prompt(repair_dir: str, session: str) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("$repair_dir/$session") catch {
+        std.sys.IoError { .. } => return false,
+    }
+    for entry in entries {
+        if entry.name.starts_with("prompt-") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ensure_parent_dir(full_path: str) needs { std.sys.Fs } fails { kintsugi.common.Trouble } {
+    let parent: Option<str> = try std.path.parent(full_path)
+    if parent is .Some(dir) && !dir.is_empty() {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create $dir"),
+        }
+    }
+}
+
+priv fn remove_file_best_effort(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) {
+            std.sys.Stdio.eprintln("kintsugi-escalate-alerts: could not remove $path")
+        },
+    }
+}
+
+priv fn remove_tree_best_effort(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove_tree(path) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) {
+            std.sys.Stdio.eprintln("kintsugi-escalate-alerts: could not remove $path")
+        },
+    }
+}
+
+priv fn touch_path(full_path: str) needs { std.sys.Fs } fails { kintsugi.common.Trouble } {
+    ensure_parent_dir(full_path)?
+    let fd = std.sys.Fs.open(full_path, std.sys.OpenHow.ReadWriteCreate) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not open $full_path"),
+    }
+    let updated = try {
+        std.sys.Fs.set_times_fd(fd, std.sys.FileTime.Now, std.sys.FileTime.Now)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail kintsugi.common.trouble("could not update timestamp on $full_path")
+        },
+    }
+    let _ = updated
+    std.sys.Fs.close(move fd) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not close $full_path"),
+    }
+}
+
+priv fn leaf_name(path: str) -> str {
+    let idx: u64 = path.len()
+    while idx > 0 {
+        idx -= 1
+        if path.byte(idx) == '/' {
+            return path[idx + 1..path.len()].clone()
+        }
+    }
+    path.clone()
+}
+
+pub layer AlertStore.Live(move state_dir: str, move repair_dir: str): AlertStore needs {
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+} {
+    fn ensure_root() fails { kintsugi.common.Trouble } {
+        std.sys.Fs.make_dir_all(state_dir) catch {
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create $state_dir"),
+        }
+    }
+
+    fn prune_old_tries(cutoff_seconds: i64) {
+        let entries = std.fs_ops.walk_dir(state_dir) catch {
+            std.sys.IoError { .. } => return,
+        }
+        for entry in entries {
+            let name = leaf_name(entry.path)
+            if !entry.is_dir && name.contains(".agent-try-") {
+                let st = std.sys.Fs.stat(entry.path) catch {
+                    std.sys.IoError { .. } => continue,
+                }
+                if floor_seconds(st.modified.ns) < cutoff_seconds {
+                    remove_file_best_effort(entry.path)
+                }
+            }
+        }
+    }
+
+    fn prune_unused_sessions(cutoff_ns: i64) {
+        let entries = std.fs_ops.walk_dir(state_dir) catch {
+            std.sys.IoError { .. } => return,
+        }
+        for entry in entries {
+            let name = leaf_name(entry.path)
+            if !entry.is_dir
+                && name.ends_with(".session")
+                && !name.ends_with(".left-to-person.session")
+            {
+                let problem_dir = entry.path[0..entry.path.len() - 8]
+                if !is_dir(problem_dir) {
+                    let st = std.sys.Fs.stat(entry.path) catch {
+                        std.sys.IoError { .. } => continue,
+                    }
+                    if st.modified.ns <= cutoff_ns {
+                        remove_file_best_effort(entry.path)
+                    }
+                }
+            }
+        }
+    }
+
+    fn list_problem_dirs(host: str) -> Vec<str> {
+        let result: Vec<str> = []
+        let entries = std.sys.Fs.list("$state_dir/$host") catch {
+            std.sys.IoError { .. } => return result,
+        }
+        for entry in entries {
+            if entry.kind is .Dir {
+                result.push("$host/${entry.name}")
+            }
+        }
+        result
+    }
+
+    fn problem_dir_exists(problem: str) -> bool {
+        is_dir("$state_dir/$problem")
+    }
+
+    fn ensure_problem_dir(problem: str) fails { kintsugi.common.Trouble } {
+        std.sys.Fs.make_dir_all("$state_dir/$problem") catch {
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create $state_dir/$problem"),
+        }
+    }
+
+    fn remove_problem_dir(problem: str) {
+        remove_tree_best_effort("$state_dir/$problem")
+    }
+
+    fn file_exists(rel_path: str) -> bool {
+        std.sys.Fs.exists("$state_dir/$rel_path") catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+
+    fn file_mtime_ns(rel_path: str) -> Option<i64> {
+        let st = std.sys.Fs.stat("$state_dir/$rel_path") catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        .Some(st.modified.ns)
+    }
+
+    fn read_non_empty(rel_path: str) -> Option<str> {
+        let text = std.sys.Fs.read_text("$state_dir/$rel_path") catch {
+            std.sys.IoError { .. } => return .None,
+            std.Malformed { .. } => return .None,
+        }
+        let trimmed = text.trim()
+        if trimmed.is_empty() { .None } else { .Some(trimmed) }
+    }
+
+    fn write_line(rel_path: str, content: str) fails { kintsugi.common.Trouble } {
+        let full = "$state_dir/$rel_path"
+        ensure_parent_dir(full)?
+        std.sys.write_text(full, "$content\n") catch {
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not write $full"),
+        }
+    }
+
+    fn touch(rel_path: str) fails { kintsugi.common.Trouble } {
+        touch_path("$state_dir/$rel_path")?
+    }
+
+    fn remove_file(rel_path: str) {
+        remove_file_best_effort("$state_dir/$rel_path")
+    }
+
+    fn count_agent_tries(problem: str) -> u64 {
+        let .Some((host, name)) = split_problem_key(problem) else {
+            return 0
+        }
+        let prefix = "$name.agent-try-"
+        let entries = std.sys.Fs.list("$state_dir/$host") catch {
+            std.sys.IoError { .. } => return 0,
+        }
+        let count: u64 = 0
+        for entry in entries {
+            if entry.name.starts_with(prefix) {
+                count += 1
+            }
+        }
+        count
+    }
+
+    fn agent_busy_on(host: str) -> bool {
+        let entries = std.sys.Fs.list("$state_dir/$host") catch {
+            std.sys.IoError { .. } => return false,
+        }
+        for entry in entries {
+            if !(entry.kind is .Dir) && entry.name.ends_with(".session") {
+                let text = std.sys.Fs.read_text("$state_dir/$host/${entry.name}") catch {
+                    std.sys.IoError { .. } => continue,
+                    std.Malformed { .. } => continue,
+                }
+                let session = text.trim()
+                if !session.is_empty() && session_has_queued_prompt(repair_dir, session) {
+                    return true
+                }
+            }
+        }
+        false
+    }
+
+    fn enqueue_prompt(session: str, prompt: str) fails { kintsugi.common.Trouble } {
+        kintsugi.escalate.enqueue_agent_prompt(repair_dir, session, prompt)?
+    }
+}

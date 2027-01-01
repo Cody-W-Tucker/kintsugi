@@ -1,0 +1,49 @@
+namespace kintsugi.alerts
+
+priv const ALERTS_FETCH_TIMEOUT_SECONDS: u64 = 600
+priv const QUERY_FETCH_TIMEOUT_SECONDS: u64 = 60
+
+pub service Prometheus {
+    fn fetch_alerts_json() -> str fails { kintsugi.common.Trouble };
+    fn query_json(promql: str) -> str fails { kintsugi.common.Trouble };
+}
+
+pub layer Prometheus.Live: Prometheus needs { std.sys.Env, std.sys.Process } {
+    fn fetch_alerts_json() -> str fails { kintsugi.common.Trouble } {
+        let api = kintsugi.common.required_env("PROMETHEUS_API")?
+        kintsugi.common.run_command_expecting_success(
+            "curl",
+            [
+                "-fsS",
+                "--max-time",
+                "30",
+                "--retry",
+                "5",
+                "--retry-delay",
+                "60",
+                "--retry-all-errors",
+                "$api/alerts",
+            ],
+            "",
+            ALERTS_FETCH_TIMEOUT_SECONDS,
+        )?
+    }
+
+    fn query_json(promql: str) -> str fails { kintsugi.common.Trouble } {
+        let api = kintsugi.common.required_env("PROMETHEUS_API")?
+        kintsugi.common.run_command_expecting_success(
+            "curl",
+            [
+                "-fsS",
+                "--max-time",
+                "30",
+                "--get",
+                "--data-urlencode",
+                "query=$promql",
+                "$api/query",
+            ],
+            "",
+            QUERY_FETCH_TIMEOUT_SECONDS,
+        )?
+    }
+}

@@ -22,6 +22,7 @@
         "aarch64-linux"
       ];
       bloodFor = import ./nix/blood.nix;
+      kintsugiBin = import ./nix/kintsugi-bin.nix;
       kin = import ./nix/kin;
       protocols = import ./nix/protocols;
       protocolsCheck = import ./nix/checks/protocols.nix;
@@ -33,6 +34,7 @@
         let
           pkgs = inputs.nixpkgs.legacyPackages.${system};
           blood = bloodFor { inherit pkgs; };
+          kintsugi = kintsugiBin { inherit pkgs blood; };
           formatter = pkgs.treefmt.withConfig {
             runtimeInputs = [
               pkgs.nixfmt
@@ -66,10 +68,11 @@
           inherit formatter;
 
           packages = {
+            inherit kintsugi;
             turn-check = inputs.kiwari.packages.${system}.turn-check;
             skills = inputs.kiwari.packages.${system}.kiwari;
-            kin = kin { inherit pkgs; };
-            package-conflict = (protocols { inherit pkgs; }).package-conflict;
+            kin = kin { inherit pkgs kintsugi; };
+            package-conflict = (protocols { inherit pkgs kintsugi; }).package-conflict;
           };
 
           checks = {

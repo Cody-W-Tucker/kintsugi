@@ -1,0 +1,33 @@
+namespace kintsugi
+
+const USAGE: str = "Usage: kintsugi <command> [args...]\n\n  escalate           Report a problem directly into a repair session\n  escalate-alerts    Check Prometheus alerts and queue repairs\n  kin                Compare what runs on each machine with what people rely on it for\n  package-conflict   Run or replay the package-conflict protocol\n  probe              Run a probe objective and record its reading\n  repair-sessions    Run repair agents and deliver answers\n  workarounds-probe  Count workarounds to act on from the newest commit\n"
+
+pub fn main() -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    let args = std.os.args()
+    if args.is_empty() {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let sub_args = args.slice(1, args.len())
+    match args[0] {
+        "escalate" => kintsugi.direct_escalate.run_cli(sub_args.view_of()),
+        "escalate-alerts" => kintsugi.alerts.run_cli(sub_args.view_of()),
+        "kin" => provide { std.tasks.PoolTasks } { kintsugi.kin.run_cli(sub_args.view_of()) },
+        "package-conflict" => kintsugi.protocols.package_conflict.run_cli(sub_args.view_of()),
+        "probe" => kintsugi.probes.run_probe_cli(sub_args.view_of()),
+        "repair-sessions" => provide { std.tasks.PoolTasks } {
+            kintsugi.sessions.run_cli(sub_args.view_of())
+        },
+        "workarounds-probe" => kintsugi.probes.run_workarounds_cli(sub_args.view_of()),
+        _ => {
+            std.sys.Stdio.eprintln(USAGE)
+            2
+        },
+    }
+}

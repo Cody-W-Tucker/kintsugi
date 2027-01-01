@@ -1,0 +1,304 @@
+namespace kintsugi.direct_escalate
+
+priv const USAGE: str = "usage: escalate [--protocol <name> [--subject <subject>]] <need> <summary> <runbook>"
+priv const MAX_TITLE_CHARS: u64 = 180
+
+pub struct EscalateConfig {
+    pub needs_file: str
+    pub repair_dir: str
+    pub protocols_dir: str = ""
+    pub notify_name: str
+    pub instructions: str = ""
+}
+
+priv struct ParsedArgs {
+    protocol: str
+    subject: str
+    need: str
+    summary: str
+    runbook: str
+}
+
+priv struct NeedInfo {
+    experience: str
+    part_of: str
+}
+
+priv fn parse_args(args: [str]) -> Option<ParsedArgs> {
+    let idx: u64 = 0
+    let protocol = ""
+    if args.len() - idx >= 2 && args[idx] == "--protocol" {
+        protocol = args[idx + 1].clone()
+        idx += 2
+    }
+    let subject = ""
+    if !protocol.is_empty() && args.len() - idx >= 2 && args[idx] == "--subject" {
+        subject = args[idx + 1].clone()
+        idx += 2
+    }
+    if args.len() - idx != 3 {
+        return .None
+    }
+    .Some(ParsedArgs {
+        protocol,
+        subject,
+        need: args[idx].clone(),
+        summary: args[idx + 1].clone(),
+        runbook: args[idx + 2].clone(),
+    })
+}
+
+priv fn path_basename(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' {
+        end -= 1
+    }
+    let idx = end
+    while idx > 0 {
+        idx -= 1
+        if path.byte(idx) == '/' {
+            if idx + 1 == end {
+                return "/"
+            }
+            return path[idx + 1..end].clone()
+        }
+    }
+    path[0..end].clone()
+}
+
+priv fn lookup_need(needs_file: str, need: str) -> Option<NeedInfo> needs { std.sys.Fs } fails { kintsugi.common.Trouble } {
+    let raw = std.sys.Fs.read_text(needs_file) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not read $needs_file"),
+        std.Malformed { .. } => fail kintsugi.common.trouble("$needs_file is not UTF-8"),
+    }
+    let info = try {
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let found = root.get_field(need)?
+        match found {
+            .None => .None,
+            .Some(entry) => {
+                if entry.kind()? is .Object {
+                    let experience = entry.opt_str("experience")? ?? ""
+                    let part_of = entry.opt_str("partOf")? ?? ""
+                    .Some(NeedInfo { experience, part_of })
+                } else {
+                    .Some(NeedInfo { experience: "", part_of: "" })
+                }
+            },
+        }
+    } catch {
+        std.json.Bad { .. } => fail kintsugi.common.trouble("could not parse $needs_file"),
+    }
+    info
+}
+
+priv fn build_base_message(summary: str, info: NeedInfo, runbook: str) -> str {
+    let parts: Vec<str> = []
+    if !summary.is_empty() {
+        parts.push(summary.clone())
+    }
+    if !info.experience.is_empty() {
+        let threatens = "This threatens: ${info.experience}"
+        if !info.part_of.is_empty() {
+            threatens.push("\nPart of: ${info.part_of}")
+        }
+        parts.push(threatens)
+    }
+    if !runbook.is_empty() {
+        parts.push("For this problem: $runbook")
+    }
+    std.text.join(parts, "\n")
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    st.kind is .Dir
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn read_trimmed_newlines(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return "",
+        std.Malformed { .. } => return "",
+    }
+    kintsugi.escalate.strip_trailing_newlines(text)
+}
+
+priv fn file_has_exact_line(path: str, target: str) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    for line in text.lines() {
+        if line == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn list_session_names(repair_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let sessions: Vec<str> = []
+    let entries = std.sys.Fs.list(repair_dir) catch {
+        std.sys.IoError { .. } => return sessions,
+    }
+    for entry in entries {
+        if entry.name.starts_with("ses_kintsugi_") && is_dir("$repair_dir/${entry.name}") {
+            sessions.push(entry.name.clone())
+        }
+    }
+    sessions.sort()
+    sessions
+}
+
+priv fn same_subject(session_dir: str, subject: str) -> bool needs { std.sys.Fs } {
+    read_trimmed_newlines("$session_dir/subject") == subject
+}
+
+priv fn has_open_non_quiet_task(session: str) -> bool needs { kintsugi.escalate.Board } {
+    let tasks = kintsugi.escalate.Board.asked(session) catch {
+        kintsugi.common.Trouble { .. } => return false,
+    }
+    for task in tasks {
+        if task.state == "open" && !task.quiet {
+            return true
+        }
+    }
+    false
+}
+
+priv fn protocol_duplicate_reason(repair_dir: str, protocol: str, subject: str) -> Option<str> needs {
+    std.sys.Fs,
+    kintsugi.escalate.Board,
+} {
+    let sessions = list_session_names(repair_dir)
+    for session in sessions {
+        let session_dir = "$repair_dir/$session"
+        let proto_path = "$session_dir/protocol"
+        if path_exists(proto_path) && same_subject(session_dir, subject) && file_has_exact_line(proto_path, protocol) {
+            return .Some("escalate: the protocol $protocol is already running and reports this failure itself")
+        }
+    }
+    for session in sessions {
+        let session_dir = "$repair_dir/$session"
+        if path_exists("$session_dir/handoff") && same_subject(session_dir, subject) && has_open_non_quiet_task(session) {
+            return .Some("escalate: the protocol $protocol already asked the person and that question is still open, so this report is skipped")
+        }
+    }
+    .None
+}
+
+priv fn write_line_file(path: str, content: str) needs { std.sys.Fs } fails { kintsugi.common.Trouble } {
+    std.sys.write_text(path, "$content\n") catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not write $path"),
+    }
+}
+
+pub fn run_escalate(args: [str], config: EscalateConfig) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+    kintsugi.escalate.Board,
+} fails { kintsugi.common.Trouble } {
+    let .Some(parsed) = parse_args(args) else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let .Some(info) = lookup_need(config.needs_file, parsed.need)? else {
+        std.sys.Stdio.eprintln("escalate: unknown need: ${parsed.need}")
+        return 2
+    }
+    let base = build_base_message(parsed.summary, info, parsed.runbook)
+    let protocol = parsed.protocol
+    if !protocol.is_empty() && kintsugi.escalate.find_protocol(config.protocols_dir, protocol).is_none() {
+        std.sys.Stdio.eprintln("escalate: the protocol $protocol is not set up on this machine, so the agent gets this without it")
+        protocol = ""
+    }
+    if !protocol.is_empty() {
+        if protocol_duplicate_reason(config.repair_dir, protocol, parsed.subject) is .Some(reason) {
+            std.sys.Stdio.eprintln(reason)
+            return 0
+        }
+    }
+    let session = kintsugi.escalate.generate_session_id()
+    let title = kintsugi.escalate.truncate_chars(kintsugi.escalate.first_sentence(parsed.summary), MAX_TITLE_CHARS)
+    let ask_details = "$base\n\nAn agent is working on this and closes it once it is fixed."
+    let task = match kintsugi.escalate.Board.ask(session, title, ask_details, true) {
+        .Created { task_id } => task_id,
+        .FallbackOnly { task_id } => task_id,
+        .Failed { task_id } => task_id ?? "",
+    }
+    if !protocol.is_empty() {
+        let session_dir = "${config.repair_dir}/$session"
+        std.sys.Fs.make_dir_all(session_dir) catch {
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create $session_dir"),
+        }
+        write_line_file("$session_dir/protocol-task", task)?
+        if !parsed.subject.is_empty() {
+            write_line_file("$session_dir/subject", parsed.subject)?
+        }
+        write_line_file("$session_dir/protocol", protocol)?
+        kintsugi.escalate.enqueue_agent_prompt(config.repair_dir, session, base)?
+        return 0
+    }
+    if !task.is_empty() {
+        base.push("\n\nOnce it is fixed, run: ${config.notify_name} done $task")
+    }
+    if !config.instructions.is_empty() {
+        base.push("\n\n${config.instructions}")
+    }
+    kintsugi.escalate.enqueue_agent_prompt(config.repair_dir, session, base)?
+    0
+}
+
+priv fn load_config() -> EscalateConfig needs { std.sys.Env } fails { kintsugi.common.Trouble } {
+    let needs_file = kintsugi.common.required_env("NEEDS_FILE")?
+    let repair_dir = kintsugi.common.required_env("REPAIR_DIR")?
+    let notify_command = kintsugi.common.required_env("NOTIFY_COMMAND")?
+    EscalateConfig {
+        needs_file,
+        repair_dir,
+        protocols_dir: kintsugi.common.optional_env("PROTOCOLS_DIR") ?? "",
+        notify_name: path_basename(notify_command),
+        instructions: kintsugi.common.optional_env("INSTRUCTIONS") ?? "",
+    }
+}
+
+priv fn dispatch(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kintsugi.common.Trouble } {
+    if parse_args(args).is_none() {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let config = load_config()?
+    provide { kintsugi.escalate.Board.Live } {
+        run_escalate(args, config)?
+    }
+}
+
+pub fn run_cli(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    dispatch(args) catch {
+        kintsugi.common.Trouble { message } => {
+            std.sys.Stdio.eprintln("escalate: $message")
+            1
+        },
+    }
+}

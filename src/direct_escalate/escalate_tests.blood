@@ -1,0 +1,373 @@
+namespace kintsugi.direct_escalate.tests
+
+priv const BASE_NS: i64 = 1_775_822_400_000_000_000
+
+priv struct MockBoardState {
+    now_ns: i64
+    next_ask: kintsugi.escalate.AskOutcome
+    asked_by_session: Map<str, Vec<kintsugi.escalate.BoardTask>>
+    events: Vec<str>
+}
+
+priv service MockBoardControl {
+    fn set_asked(session: str, move tasks: Vec<kintsugi.escalate.BoardTask>);
+    fn set_ask_outcome(move outcome: kintsugi.escalate.AskOutcome);
+    fn take_events() -> Vec<str>;
+}
+
+priv fn new_mock_state() -> std.sync.Shared<std.sync.Mutex<MockBoardState>> {
+    std.sync.Shared.new_mutex<MockBoardState>(MockBoardState {
+        now_ns: BASE_NS,
+        next_ask: .Created { task_id: "task-7" },
+        asked_by_session: Map.new<str, Vec<kintsugi.escalate.BoardTask>>(),
+        events: [],
+    })
+}
+
+priv layer MockBoard(move state: std.sync.Shared<std.sync.Mutex<MockBoardState>>):
+    std.sys.Clock,
+    kintsugi.escalate.Board,
+    MockBoardControl
+{
+    fn now() -> u64 { 0 }
+
+    fn wall() -> std.time.Timestamp {
+        std.sync.Shared.with_mutex<MockBoardState, std.time.Timestamp>(state, |mut st: MockBoardState| -> std.time.Timestamp {
+            let current = st.now_ns
+            st.now_ns += 1
+            std.time.Timestamp { ns: current }
+        })
+    }
+
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+
+    fn sleep(_d: std.time.Duration) {}
+
+    fn ask(session: str, title: str, details: str, quiet: bool) -> kintsugi.escalate.AskOutcome {
+        std.sync.Shared.with_mutex<MockBoardState, kintsugi.escalate.AskOutcome>(state, |mut st: MockBoardState| -> kintsugi.escalate.AskOutcome {
+            let flag = if quiet { "quiet" } else { "loud" }
+            st.events.push("ask|$flag|$session|$title|$details")
+            st.next_ask.clone()
+        })
+    }
+
+    fn done(session: str, task_id: str) -> bool {
+        std.sync.Shared.with_mutex<MockBoardState, bool>(state, |mut st: MockBoardState| -> bool {
+            st.events.push("done|$session|$task_id")
+            true
+        })
+    }
+
+    fn asked(session: str) -> Vec<kintsugi.escalate.BoardTask> fails { kintsugi.common.Trouble } {
+        std.sync.Shared.with_mutex<MockBoardState, Vec<kintsugi.escalate.BoardTask>>(state, |mut st: MockBoardState| -> Vec<kintsugi.escalate.BoardTask> {
+            st.asked_by_session.lookup(session) ?? []
+        })
+    }
+
+    fn post(session: str, channel: str, message: str) -> bool {
+        std.sync.Shared.with_mutex<MockBoardState, bool>(state, |mut st: MockBoardState| -> bool {
+            st.events.push("post|$session|$channel|$message")
+            true
+        })
+    }
+
+    fn set_asked(session: str, move tasks: Vec<kintsugi.escalate.BoardTask>) {
+        std.sync.Shared.with_mutex<MockBoardState, ()>(state, |mut st: MockBoardState| {
+            st.asked_by_session.insert(session.clone(), move tasks)
+        })
+    }
+
+    fn set_ask_outcome(move outcome: kintsugi.escalate.AskOutcome) {
+        std.sync.Shared.with_mutex<MockBoardState, ()>(state, |mut st: MockBoardState| {
+            st.next_ask = move outcome
+        })
+    }
+
+    fn take_events() -> Vec<str> {
+        std.sync.Shared.with_mutex<MockBoardState, Vec<str>>(state, |mut st: MockBoardState| -> Vec<str> {
+            let out = st.events.clone()
+            st.events.clear()
+            out
+        })
+    }
+}
+
+priv fn write_executable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.ReadWriteCreateTrunc, 493u32)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\n"))?
+}
+
+priv fn list_sessions(repair_dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(repair_dir)? {
+        if entry.name.starts_with("ses_kintsugi_") && entry.kind is .Dir {
+            out.push(entry.name.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn read_single_prompt(session_dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for entry in std.sys.Fs.list(session_dir)? {
+        if entry.name.starts_with("prompt-") {
+            return std.sys.Fs.read_text("$session_dir/${entry.name}")?
+        }
+    }
+    ""
+}
+
+test "direct escalate rejects invalid argument counts and subject without protocol" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-esc-args-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let needs_file = "$root/needs.json"
+        std.sys.write_text(needs_file, "{\"updates\":{\"experience\":\"Updates succeed.\",\"partOf\":null}}")?
+        let cfg = kintsugi.direct_escalate.EscalateConfig {
+            needs_file,
+            repair_dir: "$root/repair",
+            notify_name: "notify",
+        }
+
+        provide { std.sys.Stdio.Capture, MockBoard(new_mock_state()) } {
+            assert kintsugi.direct_escalate.run_escalate(["updates", "only-two"], cfg)? == 2
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("usage: escalate [--protocol <name> [--subject <subject>]] <need> <summary> <runbook>")
+            std.sys.Stdio.Capture.clear_stderr()
+
+            assert kintsugi.direct_escalate.run_escalate(["--subject", "foo", "updates", "Summary.", "Runbook."], cfg)? == 2
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("usage: escalate")
+            std.sys.Stdio.Capture.clear_stderr()
+
+            assert kintsugi.direct_escalate.run_escalate(["--protocol", "package-conflict", "updates", "only-two"], cfg)? == 2
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("usage: escalate")
+        }
+    }
+}
+
+test "direct escalate rejects unknown need with exit 2" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-esc-need-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let needs_file = "$root/needs.json"
+        std.sys.write_text(needs_file, "{\"updates\":{\"experience\":\"Updates succeed.\",\"partOf\":null}}")?
+        let cfg = kintsugi.direct_escalate.EscalateConfig {
+            needs_file,
+            repair_dir: "$root/repair",
+            notify_name: "notify",
+        }
+
+        provide { std.sys.Stdio.Capture, MockBoard(new_mock_state()) } {
+            assert kintsugi.direct_escalate.run_escalate(["missing-need", "Broken.", "Check logs."], cfg)? == 2
+            assert std.sys.Stdio.Capture.stderr_text()?.trim() == "escalate: unknown need: missing-need"
+            assert MockBoardControl.take_events().is_empty()
+        }
+    }
+}
+
+test "direct escalate queues ordinary prompt with quiet task done line and instructions" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-esc-ord-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let needs_file = "$root/needs.json"
+        std.sys.write_text(needs_file, "{\"backups\":{\"experience\":\"Backups run nightly.\",\"partOf\":\"data-safety\"}}")?
+        let repair_dir = "$root/repair"
+        let cfg = kintsugi.direct_escalate.EscalateConfig {
+            needs_file,
+            repair_dir: repair_dir.clone(),
+            notify_name: "board-notify",
+            instructions: "End with a short summary.",
+        }
+
+        provide { std.sys.Stdio.Capture, MockBoard(new_mock_state()) } {
+            MockBoardControl.set_ask_outcome(.Created { task_id: "t-99" })
+            assert kintsugi.direct_escalate.run_escalate(["backups", "Backup failed. Disk read error.", "Inspect restic logs."], cfg)? == 0
+
+            let events = MockBoardControl.take_events()
+            assert events.len() == 1
+            assert events[0].starts_with("ask|quiet|ses_kintsugi_")
+            assert events[0].contains("|Backup failed|")
+            assert events[0].contains("This threatens: Backups run nightly.\nPart of: data-safety\nFor this problem: Inspect restic logs.\n\nAn agent is working on this and closes it once it is fixed.")
+
+            let sessions = list_sessions(repair_dir)?
+            assert sessions.len() == 1
+            let prompt = read_single_prompt("$repair_dir/${sessions[0]}")?
+            let expected = "Backup failed. Disk read error.\nThis threatens: Backups run nightly.\nPart of: data-safety\nFor this problem: Inspect restic logs.\n\nOnce it is fixed, run: board-notify done t-99\n\nEnd with a short summary.\n"
+            assert prompt == expected
+
+            MockBoardControl.set_ask_outcome(.Failed { task_id: .None })
+            assert kintsugi.direct_escalate.run_escalate(["backups", "Backup failed again.", "Check disk."], cfg)? == 0
+            let sessions2 = list_sessions(repair_dir)?
+            assert sessions2.len() == 2
+            let second_prompt = read_single_prompt("$repair_dir/${sessions2[1]}")?
+            assert !second_prompt.contains("Once it is fixed")
+            assert second_prompt.contains("End with a short summary.")
+        }
+    }
+}
+
+test "direct escalate falls back to ordinary agent when protocol is not set up" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-esc-missing-proto-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let needs_file = "$root/needs.json"
+        let protocols_dir = "$root/protocols"
+        let repair_dir = "$root/repair"
+        std.sys.Fs.make_dir_all(protocols_dir)?
+        std.sys.write_text(needs_file, "{\"updates\":{\"experience\":\"Updates build.\",\"partOf\":null}}")?
+        let cfg = kintsugi.direct_escalate.EscalateConfig {
+            needs_file,
+            repair_dir: repair_dir.clone(),
+            protocols_dir,
+            notify_name: "notify",
+            instructions: "HOST INSTRUCTIONS",
+        }
+
+        provide { std.sys.Stdio.Capture, MockBoard(new_mock_state()) } {
+            MockBoardControl.set_ask_outcome(.Created { task_id: "t-5" })
+            assert kintsugi.direct_escalate.run_escalate(
+                ["--protocol", "package-conflict", "updates", "The build failed.", "Fix it."],
+                cfg,
+            )? == 0
+
+            let stderr = std.sys.Stdio.Capture.stderr_text()?
+            assert stderr.contains("escalate: the protocol package-conflict is not set up on this machine, so the agent gets this without it")
+
+            let sessions = list_sessions(repair_dir)?
+            assert sessions.len() == 1
+            let session_dir = "$repair_dir/${sessions[0]}"
+            assert !std.sys.Fs.exists("$session_dir/protocol")?
+            let prompt = read_single_prompt(session_dir)?
+            assert prompt.contains("Once it is fixed, run: notify done t-5")
+            assert prompt.contains("HOST INSTRUCTIONS")
+        }
+    }
+}
+
+test "direct escalate deduplicates running protocol per subject and allows distinct subjects" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-esc-proto-dedup-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let needs_file = "$root/needs.json"
+        let protocols_dir = "$root/protocols"
+        let repair_dir = "$root/repair"
+        std.sys.Fs.make_dir_all(protocols_dir)?
+        write_executable("$protocols_dir/package-conflict")?
+        std.sys.write_text(needs_file, "{\"updates\":{\"experience\":\"Updates build.\",\"partOf\":null}}")?
+        let cfg = kintsugi.direct_escalate.EscalateConfig {
+            needs_file,
+            repair_dir: repair_dir.clone(),
+            protocols_dir,
+            notify_name: "notify",
+            instructions: "HOST INSTRUCTIONS",
+        }
+
+        provide { std.sys.Stdio.Capture, MockBoard(new_mock_state()) } {
+            MockBoardControl.set_ask_outcome(.Created { task_id: "1" })
+            assert kintsugi.direct_escalate.run_escalate(
+                ["--protocol", "package-conflict", "updates", "Build failed.", "Fix carefully."],
+                cfg,
+            )? == 0
+
+            let sessions1 = list_sessions(repair_dir)?
+            assert sessions1.len() == 1
+            let s1 = "$repair_dir/${sessions1[0]}"
+            assert std.sys.Fs.read_text("$s1/protocol")? == "package-conflict\n"
+            assert std.sys.Fs.read_text("$s1/protocol-task")? == "1\n"
+            assert !std.sys.Fs.exists("$s1/subject")?
+            let p1 = read_single_prompt(s1)?
+            assert !p1.contains("Once it is fixed")
+            assert !p1.contains("HOST INSTRUCTIONS")
+
+            assert kintsugi.direct_escalate.run_escalate(
+                ["--protocol", "package-conflict", "updates", "Retry failed too.", ""],
+                cfg,
+            )? == 0
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("already running and reports this failure itself")
+            assert list_sessions(repair_dir)?.len() == 1
+            std.sys.Stdio.Capture.clear_stderr()
+
+            assert kintsugi.direct_escalate.run_escalate(
+                ["--protocol", "package-conflict", "--subject", "inputs@own.service", "updates", "Update failed.", "Finish branch."],
+                cfg,
+            )? == 0
+            assert list_sessions(repair_dir)?.len() == 2
+
+            assert kintsugi.direct_escalate.run_escalate(
+                ["--protocol", "package-conflict", "--subject", "inputs@own.service", "updates", "Update failed again.", "Finish branch."],
+                cfg,
+            )? == 0
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("already running")
+            assert list_sessions(repair_dir)?.len() == 2
+            std.sys.Stdio.Capture.clear_stderr()
+
+            assert kintsugi.direct_escalate.run_escalate(
+                ["--protocol", "package-conflict", "--subject", "inputs@upstream.service", "updates", "Other update failed.", "Finish branch."],
+                cfg,
+            )? == 0
+            assert list_sessions(repair_dir)?.len() == 3
+        }
+    }
+}
+
+test "direct escalate skips when open non-quiet handoff question exists and allows once closed" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-esc-handoff-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let needs_file = "$root/needs.json"
+        let protocols_dir = "$root/protocols"
+        let repair_dir = "$root/repair"
+        std.sys.Fs.make_dir_all(protocols_dir)?
+        write_executable("$protocols_dir/package-conflict")?
+        std.sys.write_text(needs_file, "{\"updates\":{\"experience\":\"Updates build.\",\"partOf\":null}}")?
+
+        let waiting_session = "ses_kintsugi_100"
+        std.sys.Fs.make_dir_all("$repair_dir/$waiting_session")?
+        std.sys.write_text("$repair_dir/$waiting_session/handoff", "What happened so far:\nAsked.\n")?
+
+        let cfg = kintsugi.direct_escalate.EscalateConfig {
+            needs_file,
+            repair_dir: repair_dir.clone(),
+            protocols_dir,
+            notify_name: "notify",
+        }
+
+        provide { std.sys.Stdio.Capture, MockBoard(new_mock_state()) } {
+            MockBoardControl.set_asked(waiting_session, [kintsugi.escalate.BoardTask {
+                id: "2",
+                title: "What now?",
+                state: "open",
+                closed_reason: .None,
+                quiet: false,
+                answer: .None,
+            }])
+            assert kintsugi.direct_escalate.run_escalate(
+                ["--protocol", "package-conflict", "updates", "The retry failed too.", ""],
+                cfg,
+            )? == 0
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("still open, so this report is skipped")
+            assert list_sessions(repair_dir)?.len() == 1
+            std.sys.Stdio.Capture.clear_stderr()
+
+            MockBoardControl.set_asked(waiting_session, [kintsugi.escalate.BoardTask {
+                id: "2",
+                title: "What now?",
+                state: "closed",
+                closed_reason: .Some("answered"),
+                quiet: false,
+                answer: .Some("Free space"),
+            }])
+            assert kintsugi.direct_escalate.run_escalate(
+                ["--protocol", "package-conflict", "updates", "The build failed again.", "Fix it."],
+                cfg,
+            )? == 0
+            assert list_sessions(repair_dir)?.len() == 2
+        }
+    }
+}

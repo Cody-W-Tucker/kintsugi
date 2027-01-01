@@ -56,8 +56,10 @@ flowchart TB
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
 | Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, the direct command, the package-conflict protocol when a host sets it, and the wiring from listed build, upgrade and update units to the protocol and its retry service | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
-| Escalation scripts | Checker, session runner, direct reports, and shared message building | [nix/escalate/](../../nix/escalate/) |
-| Package-conflict protocol | Blood workflow a host sets up from documented defaults, built by the pinned Blood compiler shared with the dev shell, with diagnosis, shared fixing rules and repair prompts, and recorded scenarios and fixes; replay asks the real diagnosing agent for each cause and fix choice | [nix/protocols/](../../nix/protocols/), [nix/blood.nix](../../nix/blood.nix) |
+| Kintsugi binary | One Blood binary dispatched by subcommand, wrapped thinly by Nix for each service and command | [src/main.blood](../../src/main.blood), [src/common/](../../src/common/), [nix/kintsugi-bin.nix](../../nix/kintsugi-bin.nix) |
+| Blood alert checker and shared escalation primitives | The checker the timer runs, dispatched as the binary's escalate-alerts subcommand through a Nix wrapper | [src/alerts/](../../src/alerts/), [src/escalate/](../../src/escalate/) |
+| Blood direct reports and session runner | The direct command and session service, dispatched as the binary's escalate and repair-sessions subcommands through Nix wrappers | [src/direct_escalate/](../../src/direct_escalate/), [src/sessions/](../../src/sessions/) |
+| Package-conflict protocol | Blood workflow dispatched as the `kintsugi` binary's package-conflict subcommand, with diagnosis, shared fixing rules and repair prompts, and recorded scenarios and fixes; replay asks the real diagnosing agent for each cause and fix choice | [src/protocols/package_conflict/](../../src/protocols/package_conflict/), [nix/protocols/](../../nix/protocols/), [nix/blood.nix](../../nix/blood.nix) |
 | Skill | How an agent works one repair session to a verified fix | [skills/kintsugi-repair/](../../skills/kintsugi-repair/) |
 
 ## Alert checker
@@ -67,6 +69,7 @@ You get one queued prompt per new problem, with its reading, target, and runbook
 - **What goes in:** firing alerts, read live each run, plus recovery queries against recent alert history.
 - **What comes out:** one queued prompt for the longest-firing non-alert-only problem on a machine with no agent working, and a try recorded at handoff, whatever the run's outcome.
 - **Who uses it:** the repair session service, which runs the agent.
+- Nix runs the Blood checker through a thin wrapper as `escalate-alerts`, and its shared primitives also serve the direct-report and session-runner subcommands.
 - **What it relies on:** labels that pass validation, and a reachable Prometheus.
 - Results with untrusted labels are rejected, counting only how many it dropped.
 - A result without a `host` label is treated as belonging to this machine.
@@ -74,6 +77,7 @@ You get one queued prompt per new problem, with its reading, target, and runbook
 - The checker holds the queue: a problem that cleared while waiting never starts an agent.
 - While an agent has queued work on a machine, the checker hands out no new problem there; alert-only messages are not held back.
 - An alert-only problem (`notifyOnly`) gets one message to the person, saying no agent is working on it and answers start none, with no reminders and no try recorded; recovery closes it.
+- A failure handling one problem is logged and does not stop later problems in that run.
 
 ## Probe objectives
 
@@ -162,7 +166,8 @@ On a host that sets it, when a listed build, upgrade or update unit fails, the p
 - **What it relies on:** the host stating the threatened need, the units and any updates with their finishing text.
 - The repository defaults to the agent's directory when the host does not set it.
 - It also relies on a diagnosing program and an agent command.
-- The pinned Blood compiler is shared between this protocol package and the dev shell, so both use one version.
+- The workflow runs inside the single `kintsugi` binary, reached as its package-conflict subcommand, with shared helpers beside it under `src/common/`.
+- The pinned Blood compiler builds that binary at the same version the dev shell uses.
 - Kintsugi itself reads the units' states and logs, fetches and checks the repository with Git, and retries through one service only its own user may start.
 - **What you can change:** which update services are watched, the unit order a retry follows, the facts above, and every default below.
 - What to do for each cause: repair, retry, leave or ask, set per diagnosis.

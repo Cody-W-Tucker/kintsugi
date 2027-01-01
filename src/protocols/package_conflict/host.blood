@@ -1,0 +1,210 @@
+namespace kintsugi.protocols.package_conflict.host
+
+const MAX_EVIDENCE_BYTES: u64 = 40_000
+const MAX_REPORT_BYTES: u64 = 20_000
+
+priv fn tail_utf8_bytes(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes {
+        return text.clone()
+    }
+    let start = text.len() - max_bytes
+    while !text.is_char_boundary(start) {
+        start += 1
+    }
+    text[start..text.len()].clone()
+}
+
+pub fn read_protocol_file(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { kintsugi.common.Trouble } {
+    let root = kintsugi.common.required_env("PROTOCOL_ROOT")?
+    read_file("$root/$path")?
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { kintsugi.common.Trouble } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not read $path"),
+        std.Malformed { .. } => fail kintsugi.common.trouble("$path is not UTF-8"),
+    }
+}
+
+priv fn render_prompt(names: [str], report: str, evidence: str) -> str needs {
+    std.sys.Env,
+    std.sys.Fs,
+} fails { kintsugi.common.Trouble } {
+    let directory = kintsugi.common.required_env("PROMPTS_DIR")?
+    let instructions = ""
+    for name in names {
+        let part = read_file("$directory/$name.md")?
+        instructions = "$instructions$part\n"
+    }
+    let shown = tail_utf8_bytes(evidence, MAX_EVIDENCE_BYTES)
+    let said = tail_utf8_bytes(report, MAX_REPORT_BYTES)
+    "$instructions\n## Report\n\n$said\n\n## Evidence\n\n$shown\n"
+}
+
+pub fn diagnose_without_session(evidence: str, report: str) -> str needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+} fails { kintsugi.common.Trouble } {
+    kintsugi.common.run_command_expecting_success(
+        kintsugi.common.required_env("DIAGNOSE_COMMAND")?,
+        [],
+        render_prompt(["diagnose"], report, evidence)?,
+        900,
+    )?
+}
+
+pub fn choose_fix_under_repair_rules(evidence: str) -> str needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+} fails { kintsugi.common.Trouble } {
+    kintsugi.common.run_command_expecting_success(
+        kintsugi.common.required_env("DIAGNOSE_COMMAND")?,
+        [],
+        render_prompt(["choose", "fixing"], "An overnight update failed.", evidence)?,
+        900,
+    )?
+}
+
+priv fn run_repo_git(args: Vec<str>) -> kintsugi.common.CommandOutput needs {
+    std.sys.Env,
+    std.sys.Process,
+} fails { kintsugi.common.Trouble } {
+    let all: Vec<str> = ["-C", kintsugi.common.required_env("REPOSITORY")?]
+    for arg in args {
+        all.push(arg.clone())
+    }
+    kintsugi.common.run_command_with_stdin("git", all, "", 300)?
+}
+
+priv fn collect_system_and_unit_logs() -> str needs {
+    std.sys.Env,
+    std.sys.Process,
+} fails { kintsugi.common.Trouble } {
+    let units: Vec<str> = ["--since", "-12h", "--lines", "400", "--no-pager"]
+    let watched = kintsugi.common.optional_env("KINTSUGI_SUBJECT") ?? kintsugi.common.required_env("UNITS")?
+    for unit in watched.split(" ") {
+        units.push("--unit")
+        units.push(unit.clone())
+    }
+    let failed = kintsugi.common.run_command_expecting_success("systemctl", ["list-units", "--failed", "--plain", "--no-legend", "--no-pager"], "", 300)?
+    let kernel = kintsugi.common.run_command_expecting_success("journalctl", ["--dmesg", "--priority", "err", "--since", "-12h", "--lines", "40", "--no-pager"], "", 300)?
+    let journal = kintsugi.common.run_command_expecting_success("journalctl", units, "", 300)?
+    "$failed\n$kernel\n$journal"
+}
+
+priv fn systemd_active_states(units: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { kintsugi.common.Trouble } {
+    let args: Vec<str> = ["show", "--property", "ActiveState", "--value"]
+    for unit in units {
+        args.push(unit.clone())
+    }
+    kintsugi.common.run_command_expecting_success("systemctl", args, "", 300)?.lines()
+}
+
+pub layer Live(move session: str): kintsugi.protocols.package_conflict.Desk needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+} {
+    fn build_status() -> kintsugi.protocols.package_conflict.BuildStatus fails { kintsugi.common.Trouble } {
+        let units = kintsugi.common.required_env("UNITS")?.split(" ")
+        let states = systemd_active_states(units)?
+        if states.contains("activating") || states.contains("deactivating") {
+            .Running
+        } else if states.contains("failed") {
+            .Failed
+        } else {
+            .Healthy
+        }
+    }
+    fn retry_status() -> kintsugi.protocols.package_conflict.BuildStatus fails { kintsugi.common.Trouble } {
+        let retrying = systemd_active_states([kintsugi.common.required_env("RETRY_UNIT")?])?
+        if retrying.contains("activating") || retrying.contains("deactivating") {
+            .Running
+        } else if retrying.contains("failed") {
+            .Failed
+        } else {
+            .Healthy
+        }
+    }
+    fn evidence() -> str fails { kintsugi.common.Trouble } {
+        collect_system_and_unit_logs()?
+    }
+    fn diagnose(evidence: str, report: str) -> str fails { kintsugi.common.Trouble } {
+        kintsugi.protocols.package_conflict.host.diagnose_without_session(evidence, report)?
+    }
+    fn response_for(diagnosis: kintsugi.protocols.package_conflict.Diagnosis) -> kintsugi.protocols.package_conflict.Response fails { kintsugi.common.Trouble } {
+        let name = match diagnosis {
+            .PackageConflict => "ON_PACKAGE_CONFLICT",
+            .Transient => "ON_TRANSIENT",
+            .RebootRequired => "ON_REBOOT_REQUIRED",
+            .ServiceDegraded => "ON_SERVICE_DEGRADED",
+            .Unclear => "ON_UNCLEAR",
+        }
+        let wanted = kintsugi.common.required_env(name)?
+        match wanted {
+            "repair" => .Repair,
+            "retry" => .Retry,
+            "leave" => .Leave,
+            "ask" => .Ask,
+            _ => fail kintsugi.common.trouble("$name is not a response: $wanted"),
+        }
+    }
+    fn repair(evidence: str, report: str) -> str fails { kintsugi.common.Trouble } {
+        kintsugi.common.run_command_expecting_success(
+            kintsugi.common.required_env("AGENT_COMMAND")?,
+            [session.clone()],
+            render_prompt(["repair", "fixing"], report, evidence)?,
+            kintsugi.common.required_env_u64("REPAIR_SECONDS")?,
+        )?
+    }
+    fn upstream_head_revision() -> str fails { kintsugi.common.Trouble } {
+        let branch = kintsugi.common.required_env("BRANCH")?
+        if run_repo_git(["fetch", "--quiet", "origin", branch.clone()])?.exit_code != 0 {
+            fail kintsugi.common.trouble("could not fetch $branch")
+        }
+        run_repo_git(["rev-parse", "--verify", "origin/$branch"])?.trimmed_stdout
+    }
+    fn revision_in_history(revision: str, head: str) -> bool fails { kintsugi.common.Trouble } {
+        run_repo_git(["merge-base", "--is-ancestor", revision.clone(), head.clone()])?.exit_code == 0
+    }
+    fn adds_dated_workaround(revision: str) -> bool fails { kintsugi.common.Trouble } {
+        let diff = run_repo_git(["diff", "--unified=0", "$revision^1", revision.clone(), "--", "*.nix"])?
+        if diff.exit_code != 0 {
+            fail kintsugi.common.trouble("could not read the merge $revision")
+        }
+        for line in diff.trimmed_stdout.lines() {
+            if line.starts_with("+") && line.contains("reviewBy") {
+                return true
+            }
+        }
+        false
+    }
+    fn start_retry() fails { kintsugi.common.Trouble } {
+        let _ = kintsugi.common.run_command_expecting_success(
+            "systemctl",
+            ["start", "--no-block", "--no-ask-password", kintsugi.common.required_env("RETRY_UNIT")?],
+            "",
+            300,
+        )?
+    }
+    fn ask(title: str, details: str) fails { kintsugi.common.Trouble } {
+        let done = kintsugi.common.run_command_with_stdin(
+            kintsugi.common.required_env("NOTIFY_COMMAND")?,
+            ["ask", title.clone()],
+            details,
+            300,
+        )?
+        if done.exit_code != 0 {
+            fail kintsugi.common.trouble("the person could not be asked")
+        }
+    }
+    fn pause() {
+        std.sys.Clock.sleep(std.time.seconds(60))
+    }
+    fn max_wait_pauses() -> u64 fails { kintsugi.common.Trouble } {
+        kintsugi.common.required_env_u64("WAIT_SECONDS")? / 60 + 1
+    }
+}

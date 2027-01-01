@@ -1,0 +1,22 @@
+namespace kintsugi.kin
+
+pub shareable service NixEval {
+    fn flake_hosts(flake_ref: str) -> HostListOutcome;
+    fn host_components(flake_ref: str, host: str) -> RawEvalOutcome;
+    fn host_workarounds(flake_ref: str, host: str) -> RawEvalOutcome;
+}
+
+pub service Git {
+    fn upstream_base(root: str) -> Option<str>;
+    fn has_nix_changes(root: str, base: str) -> bool;
+    fn commit_exists(root: str, rev: str) -> bool;
+    fn file_exists_at_rev(root: str, rev: str, path: str) -> bool;
+}
+
+pub service ProbeRunner {
+    fn run_probe(root: str, host: str, attr: str, program: str) -> ProbeOutcome;
+}
+
+pub service Today {
+    fn ymd() -> str;
+}

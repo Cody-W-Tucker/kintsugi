@@ -1,0 +1,164 @@
+namespace kintsugi.probes.host
+
+const SECOND_NS: u64 = 1_000_000_000
+
+pub fn acquire_lock(lock_path: str, non_blocking: bool) -> Option<std.os.Fd> needs { std.sys.Fs } fails { kintsugi.common.Trouble } {
+    let fd = std.sys.Fs.open(lock_path, .ReadWriteCreate) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not open lock file $lock_path"),
+    }
+    let mode = if non_blocking {
+        std.os.FlockMode.ExclusiveNonBlocking
+    } else {
+        std.os.FlockMode.Exclusive
+    }
+    let locked = try {
+        std.sys.Fs.lock(fd, mode)?
+        true
+    } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => false,
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close(move fd) catch {
+                std.sys.IoError { .. } => fail kintsugi.common.trouble("could not lock $lock_path"),
+            }
+            fail kintsugi.common.trouble("could not lock $lock_path")
+        },
+    }
+    if !locked {
+        std.sys.Fs.close(move fd) catch {
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not close lock file $lock_path"),
+        }
+        return .None
+    }
+    .Some(move fd)
+}
+
+pub fn write_record_atomic(record_path: str, content: str) needs { std.sys.Fs } fails { kintsugi.common.Trouble } {
+    std.sys.Fs.write_atomic(record_path, std.bytes.of_str(content)) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not write $record_path"),
+    }
+}
+
+priv fn timeout_to_ns(timeout_seconds: u64) -> u64 {
+    let max_seconds = std.u64.MAX / SECOND_NS
+    if timeout_seconds >= max_seconds {
+        std.u64.MAX
+    } else {
+        timeout_seconds * SECOND_NS
+    }
+}
+
+priv fn run_checked(program: str, args: [str], cwd: str) -> str needs { std.sys.Process } fails { kintsugi.common.Trouble } {
+    let cmd = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    cmd.stderr = std.sys.Stream.Inherit
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => fail kintsugi.common.trouble("could not run $program: $e"),
+    }
+    match out.status {
+        .Code { code } => if code == 0 {
+            out.stdout
+        } else {
+            fail kintsugi.common.trouble("$program exited with $code")
+        },
+        .Signal { number } => fail kintsugi.common.trouble("$program was killed by signal $number"),
+        .Unknown => fail kintsugi.common.trouble("$program did not finish cleanly"),
+    }
+}
+
+pub layer LiveProbe(move record_path: str, move probe_program: str): kintsugi.probes.ProbeHost needs {
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    fn read_record() -> Option<str> fails { kintsugi.common.Trouble } {
+        try {
+            .Some(std.sys.Fs.read_text(record_path)?)
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => .None,
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not read $record_path"),
+            std.Malformed { .. } => fail kintsugi.common.trouble("$record_path is not UTF-8"),
+        }
+    }
+    fn write_record(content: str) fails { kintsugi.common.Trouble } {
+        write_record_atomic(record_path, content)?
+    }
+    fn now_epoch_seconds() -> i64 {
+        std.time.wall_ns() / SECOND_NS.to_i64()
+    }
+    fn run_command(timeout_seconds: u64) -> kintsugi.probes.ProbeOutput {
+        let cmd = std.sys.command(probe_program)
+        cmd.stderr = std.sys.Stream.Inherit
+        if timeout_seconds > 0 {
+            std.sys.timeout(mut cmd, timeout_to_ns(timeout_seconds))
+        }
+        let result: std.Result<std.sys.Output, std.sys.IoKind> = try {
+            .Ok(std.sys.Process.run_status(cmd)?)
+        } catch {
+            std.sys.IoError { kind, .. } => .Err(kind),
+        }
+        match result {
+            .Ok(out) => if out.timed_out {
+                .Exited { status: 124 }
+            } else {
+                match out.status {
+                    .Code { code } => if code == 0 {
+                        .Succeeded { stdout: out.stdout }
+                    } else {
+                        .Exited { status: code.to_u64() }
+                    },
+                    .Signal { number } => .Exited { status: 128 + number.to_u64() },
+                    .Unknown => .Exited { status: 1 },
+                }
+            },
+            .Err(kind) => match kind {
+                .TimedOut => .Exited { status: 124 },
+                .NotFound => .Exited { status: 127 },
+                _ => .Exited { status: 126 },
+            },
+        }
+    }
+    fn write_stdout(line: str) fails { kintsugi.common.Trouble } {
+        kintsugi.common.write_stdout_line(line)?
+    }
+    fn write_stderr(line: str) {
+        std.sys.Stdio.eprintln(line)
+    }
+}
+
+pub layer LiveWorkarounds: kintsugi.probes.WorkaroundsHost needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    fn fetch_latest_commit(configuration: str) -> str fails { kintsugi.common.Trouble } {
+        let _ = run_checked("git", ["-C", configuration.clone(), "fetch", "--quiet", "origin", "HEAD"], "")?
+        let latest = run_checked("git", ["-C", configuration.clone(), "rev-parse", "FETCH_HEAD"], "")?.trim()
+        if latest.is_empty() {
+            fail kintsugi.common.trouble("could not resolve FETCH_HEAD")
+        }
+        latest
+    }
+    fn run_kin_in_clean_checkout(configuration: str, revision: str, kin_command: str) -> str fails { kintsugi.common.Trouble } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-workarounds") catch {
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create temporary directory"),
+        }
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let checkout = "${std.r#test.TempDir.path(dir)}/configuration"
+        let _ = run_checked("git", ["clone", "--quiet", "--shared", "--no-checkout", configuration.clone(), checkout.clone()], "")?
+        let _ = run_checked("git", ["-C", checkout.clone(), "checkout", "--quiet", "--detach", revision.clone()], "")?
+        run_checked(kin_command, ["workarounds", "--test", "--json"], checkout)?
+    }
+    fn write_stdout(line: str) fails { kintsugi.common.Trouble } {
+        kintsugi.common.write_stdout_line(line)?
+    }
+    fn write_stderr(line: str) {
+        std.sys.Stdio.eprintln(line)
+    }
+}

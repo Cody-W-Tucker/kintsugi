@@ -1,0 +1,454 @@
+namespace kintsugi.alerts
+
+priv const USAGE: str = "Usage: kintsugi escalate-alerts"
+priv const NANOS_PER_SECOND: i64 = 1_000_000_000
+priv const MAX_TITLE_CHARS: u64 = 180
+priv const STEADY_HOSTS_QUERY: str = "count_over_time(node_load1[10m]) >= 9"
+priv const RECENT_ALERTS_QUERY: str = "last_over_time(ALERTS[10m])"
+
+pub struct CheckerConfig {
+    pub host_name: str
+    pub remind_seconds: u64
+    pub max_tries: u64
+    pub instructions: str = ""
+    pub answer_goes_to_agent: str = "Your answer goes to the agent that worked on this."
+    pub no_agent_sent: str = "No agent is working on this, and answers here do not start one. This closes by itself once the problem is gone."
+    pub still_broken: str = "Still broken:"
+    pub needs_person: str = "This keeps coming back after being fixed:"
+    pub monitoring_down: str = "Monitoring has stopped answering. Other problems will go unnoticed until it is back."
+}
+
+priv struct AskPlan {
+    record: str
+    is_left_to_person: bool
+    headline: str
+    footer: str
+}
+
+priv fn now_seconds() -> i64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let q = ns / NANOS_PER_SECOND
+    let r = ns % NANOS_PER_SECOND
+    if r < 0 { q - 1 } else { q }
+}
+
+priv fn remind_cutoff_seconds(remind_seconds: u64) -> i64 needs { std.sys.Clock } {
+    now_seconds() - remind_seconds.to_i64()
+}
+
+priv fn older_than_remind(rel_path: str, remind_seconds: u64) -> bool needs {
+    std.sys.Clock,
+    AlertStore,
+} {
+    let .Some(mtime_ns) = AlertStore.file_mtime_ns(rel_path) else {
+        return false
+    }
+    let cutoff_ns = remind_cutoff_seconds(remind_seconds) * NANOS_PER_SECOND
+    mtime_ns <= cutoff_ns
+}
+
+priv fn question_waiting(session: str) -> bool needs { kintsugi.escalate.Board } {
+    let tasks = kintsugi.escalate.Board.asked(session) catch {
+        kintsugi.common.Trouble { .. } => return true,
+    }
+    for task in tasks {
+        if task.state == "open" && !task.quiet {
+            return true
+        }
+    }
+    false
+}
+
+priv fn close_reminder(problem: str) -> bool needs {
+    AlertStore,
+    kintsugi.escalate.Board,
+} {
+    let .Some(task_id) = AlertStore.read_non_empty("$problem/told-person") else {
+        return true
+    }
+    let session = AlertStore.read_non_empty("$problem.session") ?? ""
+    kintsugi.escalate.Board.done(session, task_id)
+}
+
+priv fn close_monitoring_problem(host_name: str) needs {
+    AlertStore,
+    kintsugi.escalate.Board,
+} {
+    let labels = Map.new<str, str>()
+    labels.insert("alertname", "monitoring")
+    labels.insert("host", host_name.clone())
+    let problem = problem_key(labels)
+    if AlertStore.problem_dir_exists(problem) && close_reminder(problem) {
+        AlertStore.remove_problem_dir(problem)
+    }
+}
+
+priv fn query_trusted_metrics(promql: str, host_name: str) -> Vec<Map<str, str>> needs {
+    Prometheus,
+    std.sys.Stdio,
+} fails { kintsugi.common.Trouble } {
+    let raw = Prometheus.query_json(promql)?
+    let parsed = parse_query_response(raw, host_name)?
+    if parsed.rejected > 0 {
+        std.sys.Stdio.eprintln("kintsugi-escalate-alerts: ignored ${parsed.rejected} query result(s) with untrusted labels")
+    }
+    parsed.metrics
+}
+
+priv fn forget_recovered_problems(host_name: str) needs {
+    Prometheus,
+    AlertStore,
+    kintsugi.escalate.Board,
+    std.sys.Stdio,
+} {
+    let host_metrics = query_trusted_metrics(STEADY_HOSTS_QUERY, host_name) catch {
+        kintsugi.common.Trouble { .. } => return,
+    }
+    let alert_metrics = query_trusted_metrics(RECENT_ALERTS_QUERY, host_name) catch {
+        kintsugi.common.Trouble { .. } => return,
+    }
+    let recent_problems = Set.new<str>()
+    for metric in alert_metrics {
+        let stripped = Map.new<str, str>()
+        for key in metric.keys_view() {
+            if key != "__name__" && key != "alertstate" {
+                stripped.insert(key.clone(), metric.lookup(key) ?? "")
+            }
+        }
+        recent_problems.insert(problem_key(stripped))
+    }
+    for metric in host_metrics {
+        let host = metric.lookup("host") ?? ""
+        if host.is_empty() {
+            continue
+        }
+        for problem in AlertStore.list_problem_dirs(host) {
+            if !recent_problems.contains(problem) && close_reminder(problem) {
+                AlertStore.remove_problem_dir(problem)
+            }
+        }
+    }
+}
+
+priv fn session_for(problem: str) -> str needs {
+    std.sys.Clock,
+    AlertStore,
+} fails { kintsugi.common.Trouble } {
+    if AlertStore.read_non_empty("$problem.session") is .Some(existing) {
+        return existing
+    }
+    let session = kintsugi.escalate.generate_session_id()
+    AlertStore.write_line("$problem.session", session)?
+    session
+}
+
+priv fn used_up_agent_tries(problem: str, max_tries: u64) -> bool needs { AlertStore } {
+    if AlertStore.file_exists("$problem/handed-to-agent") {
+        return false
+    }
+    AlertStore.file_exists("$problem.left-to-person") || AlertStore.count_agent_tries(problem) >= max_tries
+}
+
+priv fn format_checked_date() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let dt = std.time.local(now) catch {
+        std.sys.IoError { .. } => std.time.utc(now),
+    }
+    let day: u8 = dt.date.day
+    "${std.time.month_long(dt.date.month)} $day"
+}
+
+priv fn format_ask_title(headline: str, summary: str) -> str {
+    let stem = kintsugi.escalate.first_sentence(summary)
+    let raw = if headline.is_empty() { stem } else { "$headline $stem" }
+    kintsugi.escalate.truncate_chars(raw, MAX_TITLE_CHARS)
+}
+
+priv fn alert_problem_details(alert: FiringAlert, host: str) -> kintsugi.escalate.ProblemDetails {
+    kintsugi.escalate.ProblemDetails {
+        host: host.clone(),
+        summary: alert.summary.clone(),
+        kind: alert.kind.clone(),
+        value: alert.value.clone(),
+        target: alert.target.clone(),
+        objective_type: alert.objective_type.clone(),
+        query: alert.query.clone(),
+        runbook: alert.runbook.clone(),
+        experience: alert.experience.clone(),
+        part_of: alert.part_of.clone(),
+        active_at: alert.active_at.clone(),
+    }
+}
+
+priv fn synthetic_monitoring_alert(config: CheckerConfig) -> Vec<FiringAlert> {
+    let labels = Map.new<str, str>()
+    labels.insert("alertname", "monitoring")
+    labels.insert("host", config.host_name.clone())
+    [FiringAlert { labels, summary: config.monitoring_down.clone() }]
+}
+
+priv fn fetch_firing_alerts(config: CheckerConfig) -> Vec<FiringAlert> needs {
+    Prometheus,
+    AlertStore,
+    kintsugi.escalate.Board,
+    std.sys.Stdio,
+} {
+    let fetched = try {
+        let raw = Prometheus.fetch_alerts_json()?
+        parse_alerts_response(raw, config.host_name)?
+    } catch {
+        kintsugi.common.Trouble { .. } => return synthetic_monitoring_alert(config),
+    }
+    if fetched.rejected > 0 {
+        std.sys.Stdio.eprintln("kintsugi-escalate-alerts: ignored ${fetched.rejected} firing alert(s) with untrusted labels")
+    }
+    close_monitoring_problem(config.host_name)
+    forget_recovered_problems(config.host_name)
+    fetched.alerts
+}
+
+priv fn sorted_unique_hosts(alerts: [FiringAlert]) -> Vec<str> {
+    let seen = Set.new<str>()
+    let hosts: Vec<str> = []
+    for alert in alerts {
+        let host = alert.labels.lookup("host") ?? ""
+        if !host.is_empty() && seen.insert(host.clone()) {
+            hosts.push(host)
+        }
+    }
+    hosts.sort()
+    hosts
+}
+
+priv fn prepare_problem_dir(problem: str, session: str, remind_seconds: u64) needs {
+    std.sys.Clock,
+    AlertStore,
+    kintsugi.escalate.Board,
+} fails { kintsugi.common.Trouble } {
+    if AlertStore.problem_dir_exists(problem) {
+        return
+    }
+    let closing_session = AlertStore.read_non_empty("$problem.left-to-person.session") ?? session.clone()
+    if older_than_remind("$problem.left-to-person", remind_seconds) {
+        let closed = match AlertStore.read_non_empty("$problem.left-to-person") {
+            .None => true,
+            .Some(task_id) => kintsugi.escalate.Board.done(closing_session, task_id),
+        }
+        if closed {
+            AlertStore.remove_file("$problem.left-to-person")
+            AlertStore.remove_file("$problem.left-to-person.session")
+        }
+    }
+    AlertStore.ensure_problem_dir(problem)?
+}
+
+priv fn send_person_ask(
+    plan: AskPlan,
+    problem: str,
+    session: str,
+    alert: FiringAlert,
+    block: str,
+) -> bool needs {
+    std.sys.Clock,
+    AlertStore,
+    kintsugi.escalate.Board,
+} fails { kintsugi.common.Trouble } {
+    let title = format_ask_title(plan.headline, alert.summary)
+    let details = "$block\n\nChecked on ${format_checked_date()}. ${plan.footer}"
+    let outcome = kintsugi.escalate.Board.ask(session, title, details, false)
+    let (task_id, succeeded): (Option<str>, bool) = match outcome {
+        .Created { task_id: id } => (.Some(id), true),
+        .FallbackOnly { task_id: id } => (.Some(id), true),
+        .Failed { task_id } => (task_id, false),
+    }
+    if task_id is .Some(id) && !id.is_empty() {
+        AlertStore.write_line(plan.record, id)?
+        if plan.is_left_to_person {
+            AlertStore.write_line("${plan.record}.session", session)?
+        }
+        AlertStore.touch("$problem.session")?
+    } else if succeeded {
+        AlertStore.touch(plan.record)?
+        AlertStore.touch("$problem.session")?
+    }
+    succeeded
+}
+
+priv fn process_alert(alert: FiringAlert, host: str, config: CheckerConfig) -> bool needs {
+    std.sys.Clock,
+    AlertStore,
+    kintsugi.escalate.Board,
+} fails { kintsugi.common.Trouble } {
+    let problem = problem_key(alert.labels)
+    let session = session_for(problem)?
+    prepare_problem_dir(problem, session, config.remind_seconds)?
+
+    let ask_plan: Option<AskPlan> = if alert.notify_only {
+        if AlertStore.file_exists("$problem/told-person") {
+            return true
+        }
+        .Some(AskPlan {
+            record: "$problem/told-person",
+            is_left_to_person: false,
+            headline: "",
+            footer: config.no_agent_sent.clone(),
+        })
+    } else if AlertStore.file_exists("$problem/handed-to-agent") {
+        if !older_than_remind("$problem/handed-to-agent", config.remind_seconds) {
+            return true
+        }
+        if AlertStore.file_exists("$problem/told-person")
+            && !older_than_remind("$problem/told-person", config.remind_seconds)
+        {
+            return true
+        }
+        if question_waiting(session) {
+            return true
+        }
+        .Some(AskPlan {
+            record: "$problem/told-person",
+            is_left_to_person: false,
+            headline: config.still_broken.clone(),
+            footer: config.answer_goes_to_agent.clone(),
+        })
+    } else if used_up_agent_tries(problem, config.max_tries) {
+        let record = "$problem.left-to-person"
+        if (AlertStore.file_exists(record) && !older_than_remind(record, config.remind_seconds))
+            || question_waiting(session)
+        {
+            return true
+        }
+        .Some(AskPlan {
+            record,
+            is_left_to_person: true,
+            headline: config.needs_person.clone(),
+            footer: config.answer_goes_to_agent.clone(),
+        })
+    } else {
+        .None
+    }
+
+    let block = kintsugi.escalate.format_problem_block(alert_problem_details(alert, host))
+
+    if ask_plan is .Some(plan) {
+        return send_person_ask(plan, problem, session, alert, block)?
+    }
+
+    if AlertStore.agent_busy_on(host) {
+        return true
+    }
+    let prompt = if config.instructions.is_empty() {
+        block
+    } else {
+        "$block\n\n${config.instructions}"
+    }
+    AlertStore.enqueue_prompt(session, prompt)?
+    AlertStore.touch("$problem.session")?
+    AlertStore.touch("$problem/handed-to-agent")?
+    AlertStore.touch("$problem.agent-try-${now_seconds()}")?
+    true
+}
+
+pub fn run_check(config: CheckerConfig) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Stdio,
+    Prometheus,
+    kintsugi.escalate.Board,
+    AlertStore,
+} fails { kintsugi.common.Trouble } {
+    AlertStore.ensure_root()?
+    let cutoff_s = remind_cutoff_seconds(config.remind_seconds)
+    AlertStore.prune_old_tries(cutoff_s)
+    AlertStore.prune_unused_sessions(cutoff_s * NANOS_PER_SECOND)
+
+    let firing = fetch_firing_alerts(config)
+    let hosts = sorted_unique_hosts(firing.view_of())
+    let status: u8 = 0
+
+    for host in hosts {
+        let host_alerts: Vec<FiringAlert> = []
+        for alert in firing {
+            if (alert.labels.lookup("host") ?? "") == host {
+                host_alerts.push(alert.clone())
+            }
+        }
+        std.sort.sort_by_key<FiringAlert, str>(mut host_alerts, |a: FiringAlert| -> str {
+            a.active_at.clone()
+        })
+        for alert in host_alerts {
+            let processed = try {
+                process_alert(alert, host, config)?
+            } catch {
+                kintsugi.common.Trouble { message } => {
+                    std.sys.Stdio.eprintln("kintsugi-escalate-alerts: $message")
+                    false
+                },
+            }
+            if !processed {
+                status = 1
+            }
+        }
+    }
+    status
+}
+
+priv fn load_config() -> CheckerConfig needs { std.sys.Env } fails { kintsugi.common.Trouble } {
+    let host_name = kintsugi.common.required_env("HOST_NAME")?
+    let remind_seconds = kintsugi.common.required_env_u64("REMIND_SECONDS")?
+    let max_tries = kintsugi.common.required_env_u64("MAX_TRIES")?
+    let defaults = CheckerConfig {
+        host_name: host_name.clone(),
+        remind_seconds,
+        max_tries,
+        monitoring_down: "Monitoring on $host_name has stopped answering. Other problems will go unnoticed until it is back.",
+    }
+    CheckerConfig {
+        host_name,
+        remind_seconds,
+        max_tries,
+        instructions: kintsugi.common.optional_env("INSTRUCTIONS") ?? defaults.instructions,
+        answer_goes_to_agent: kintsugi.common.optional_env("ANSWER_GOES_TO_AGENT") ?? defaults.answer_goes_to_agent,
+        no_agent_sent: kintsugi.common.optional_env("NO_AGENT_SENT") ?? defaults.no_agent_sent,
+        still_broken: kintsugi.common.optional_env("STILL_BROKEN") ?? defaults.still_broken,
+        needs_person: kintsugi.common.optional_env("NEEDS_PERSON") ?? defaults.needs_person,
+        monitoring_down: kintsugi.common.optional_env("MONITORING_DOWN") ?? defaults.monitoring_down,
+    }
+}
+
+priv fn dispatch(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kintsugi.common.Trouble } {
+    if !args.is_empty() {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let config = load_config()?
+    let state_dir = kintsugi.common.required_env("ESCALATE_STATE_DIR")?
+    let repair_dir = kintsugi.common.required_env("REPAIR_DIR")?
+    provide {
+        Prometheus.Live,
+        kintsugi.escalate.Board.Live,
+        AlertStore.Live(move state_dir, move repair_dir),
+    } {
+        run_check(config)?
+    }
+}
+
+pub fn run_cli(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    dispatch(args) catch {
+        kintsugi.common.Trouble { message } => {
+            std.sys.Stdio.eprintln("kintsugi-escalate-alerts: $message")
+            1
+        },
+    }
+}

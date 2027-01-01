@@ -1,0 +1,208 @@
+namespace kintsugi.escalate.tests
+
+priv layer FixedClock(move wall_ns: i64): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: wall_ns } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+test "format_reading handles valid numbers and trims trailing zeros" {
+    assert kintsugi.escalate.format_reading("0") == .Some("0")
+    assert kintsugi.escalate.format_reading("-0") == .Some("0")
+    assert kintsugi.escalate.format_reading("-0.00") == .Some("0")
+    assert kintsugi.escalate.format_reading("-0.001") == .Some("0")
+    assert kintsugi.escalate.format_reading("42") == .Some("42")
+    assert kintsugi.escalate.format_reading("100.00") == .Some("100")
+    assert kintsugi.escalate.format_reading("1.20") == .Some("1.2")
+    assert kintsugi.escalate.format_reading("3.14159") == .Some("3.14")
+    assert kintsugi.escalate.format_reading("3.146") == .Some("3.15")
+    assert kintsugi.escalate.format_reading("-12.50") == .Some("-12.5")
+    assert kintsugi.escalate.format_reading("1.5e2") == .Some("150")
+    assert kintsugi.escalate.format_reading("2.5E-1") == .Some("0.25")
+    assert kintsugi.escalate.format_reading("-3.4e+1") == .Some("-34")
+}
+
+test "format_reading rejects non-numeric and out-of-range inputs" {
+    assert kintsugi.escalate.format_reading("") == .None
+    assert kintsugi.escalate.format_reading("NaN") == .None
+    assert kintsugi.escalate.format_reading("Inf") == .None
+    assert kintsugi.escalate.format_reading("+1") == .None
+    assert kintsugi.escalate.format_reading(".5") == .None
+    assert kintsugi.escalate.format_reading("5.") == .None
+    assert kintsugi.escalate.format_reading("1e") == .None
+    assert kintsugi.escalate.format_reading(" 1 ") == .None
+    assert kintsugi.escalate.format_reading("abc") == .None
+    assert kintsugi.escalate.format_reading("1e400") == .None
+}
+
+test "duration_since formats days hours minutes seconds and clamps negative" {
+    let base = std.time.parse_rfc3339("2026-04-10T12:00:00Z") catch {
+        std.Malformed { .. } => {
+            assert false
+            return
+        },
+    }
+    provide { FixedClock(base.ns) } {
+        assert kintsugi.escalate.duration_since("") == ""
+        assert kintsugi.escalate.duration_since("not-a-date") == ""
+        assert kintsugi.escalate.duration_since("2026-04-10T12:05:00Z") == "0s"
+        assert kintsugi.escalate.duration_since("2026-04-10T11:59:15Z") == "45s"
+        assert kintsugi.escalate.duration_since("2026-04-10T11:55:00Z") == "5m"
+        assert kintsugi.escalate.duration_since("2026-04-10T09:00:00Z") == "3h"
+        assert kintsugi.escalate.duration_since("2026-04-08T10:00:00Z") == "2d"
+        assert kintsugi.escalate.duration_since("2026-04-10T13:30:00+02:00") == "30m"
+    }
+}
+
+test "format_problem_block renders objective reading threats query and runbook" {
+    let now = std.time.parse_rfc3339("2026-04-10T12:00:00Z") catch {
+        std.Malformed { .. } => {
+            assert false
+            return
+        },
+    }
+    provide { FixedClock(now.ns) } {
+        let block = kintsugi.escalate.format_problem_block(kintsugi.escalate.ProblemDetails {
+            host: "nas",
+            summary: "Backups are stale.",
+            kind: "objective",
+            value: "36.50",
+            target: "at most 24",
+            objective_type: "freshness",
+            query: "backup_age_hours",
+            runbook: "Check restic.",
+            experience: "Files can be restored.",
+            part_of: "data-safety",
+            active_at: "2026-04-10T10:00:00Z",
+        })
+        let expected = "Backups are stale.\nFreshness: 36.5 on nas. Target: at most 24. Off target for 2h.\nThis threatens: Files can be restored.\nPart of: data-safety\nCheck it yourself: backup_age_hours\nFor this problem: Check restic."
+        assert block == expected
+    }
+}
+
+test "format_problem_block defaults objective label to Reading and skips reading on plain alerts" {
+    let now = std.time.parse_rfc3339("2026-04-10T12:00:00Z") catch {
+        std.Malformed { .. } => {
+            assert false
+            return
+        },
+    }
+    provide { FixedClock(now.ns) } {
+        let default_label = kintsugi.escalate.format_problem_block(kintsugi.escalate.ProblemDetails {
+            host: "nas",
+            summary: "High latency.",
+            kind: "objective",
+            value: "2.00",
+            target: "at most 1",
+        })
+        assert default_label == "High latency.\nReading: 2 on nas. Target: at most 1."
+
+        let plain_alert = kintsugi.escalate.format_problem_block(kintsugi.escalate.ProblemDetails {
+            host: "nas",
+            summary: "Service down.",
+            kind: "alert",
+            value: "1",
+            target: "at most 0",
+            experience: "Requests work.",
+        })
+        assert plain_alert == "Service down.\nThis threatens: Requests work."
+    }
+}
+
+test "parse_board_tasks parses JSON lines and handles optional fields" {
+    let input = "{\"id\":\"t1\",\"title\":\"Still broken\",\"state\":\"open\",\"quiet\":false}\n\n{\"id\":\"t2\",\"title\":\"Quiet task\",\"state\":\"closed\",\"closed_reason\":\"answered\",\"quiet\":true,\"answer\":\"Reboot it\"}\n{\"id\":2,\"title\":\"Numeric id\",\"state\":\"closed\",\"closed_reason\":\"answered\",\"quiet\":false,\"answer\":\"Free space\"}\n"
+    let tasks = kintsugi.escalate.parse_board_tasks(input)?
+    assert tasks.len() == 3
+    assert tasks[0] == kintsugi.escalate.BoardTask {
+        id: "t1",
+        title: "Still broken",
+        state: "open",
+        closed_reason: .None,
+        quiet: false,
+        answer: .None,
+    }
+    assert tasks[1] == kintsugi.escalate.BoardTask {
+        id: "t2",
+        title: "Quiet task",
+        state: "closed",
+        closed_reason: .Some("answered"),
+        quiet: true,
+        answer: .Some("Reboot it"),
+    }
+    assert tasks[2] == kintsugi.escalate.BoardTask {
+        id: "2",
+        title: "Numeric id",
+        state: "closed",
+        closed_reason: .Some("answered"),
+        quiet: false,
+        answer: .Some("Free space"),
+    }
+
+    let failed = try kintsugi.escalate.parse_board_tasks("{bad json")
+    assert failed.is_err()
+}
+
+test "first_sentence truncate_chars and strip_trailing_newlines handle edge cases" {
+    assert kintsugi.escalate.first_sentence("First sentence. Second sentence.") == "First sentence"
+    assert kintsugi.escalate.first_sentence("Single sentence.") == "Single sentence."
+    assert kintsugi.escalate.first_sentence("No period") == "No period"
+    assert kintsugi.escalate.truncate_chars("abcdef", 3) == "abc"
+    assert kintsugi.escalate.truncate_chars("abc", 10) == "abc"
+    assert kintsugi.escalate.truncate_chars("héllo", 2) == "hé"
+    assert kintsugi.escalate.strip_trailing_newlines("hello\n\n") == "hello"
+    assert kintsugi.escalate.strip_trailing_newlines("hello") == "hello"
+    assert kintsugi.escalate.strip_trailing_newlines("\n\n") == ""
+}
+
+test "find_protocol validates name follows symlinks and requires executable file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-proto-")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        let proto_dir = "$root/protocols"
+        let bin_dir = "$root/bin"
+        std.sys.Fs.make_dir_all(proto_dir)?
+        std.sys.Fs.make_dir_all(bin_dir)?
+
+        let exec_target = "$bin_dir/real-proto"
+        let fd_exec = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(exec_target), std.sys.OpenHow.ReadWriteCreateTrunc, 493u32)?
+        defer std.sys.Fs.close_quiet(move fd_exec)
+        std.sys.Fs.write_all(fd_exec, std.bytes.of_str("#!/bin/sh\n"))?
+        std.sys.Fs.symlink(exec_target, "$proto_dir/package-conflict")?
+
+        let non_exec = "$proto_dir/plain-file"
+        let fd_plain = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(non_exec), std.sys.OpenHow.ReadWriteCreateTrunc, 420u32)?
+        defer std.sys.Fs.close_quiet(move fd_plain)
+        std.sys.Fs.write_all(fd_plain, std.bytes.of_str("data\n"))?
+
+        std.sys.Fs.make_dir_all("$proto_dir/sub-dir")?
+
+        assert kintsugi.escalate.find_protocol(proto_dir, "package-conflict") == .Some("$proto_dir/package-conflict")
+        assert kintsugi.escalate.find_protocol(proto_dir, "plain-file") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "sub-dir") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "missing") == .None
+        assert kintsugi.escalate.find_protocol("", "package-conflict") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "-leading-dash") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "UpperCase") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "../bin/real-proto") == .None
+        assert kintsugi.escalate.find_protocol(proto_dir, "bad_underscore") == .None
+    }
+}
+
+test "generate_session_id and enqueue_agent_prompt write locked prompt file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-escalate-")?
+        defer dir.close_quiet()
+        let repair_dir = dir.path().clone()
+        provide { FixedClock(1_700_000_000_123_456_789) } {
+            let session = kintsugi.escalate.generate_session_id()
+            assert session == "ses_kintsugi_1700000000123456789"
+            kintsugi.escalate.enqueue_agent_prompt(repair_dir, session, "Disk is full.")?
+            let prompt_text = std.sys.Fs.read_text("$repair_dir/$session/prompt-1700000000123456789")?
+            assert prompt_text == "Disk is full.\n"
+            assert std.sys.Fs.exists("$repair_dir/$session.lock")?
+        }
+    }
+}
