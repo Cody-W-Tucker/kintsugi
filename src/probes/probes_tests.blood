@@ -408,7 +408,7 @@ test "empty output drops previous reading and reports no activity" {
         ProbeScript {
             initial_record: .Some(existing),
             now_seconds: 1_500,
-            output: .Succeeded { stdout: "  \n" },
+            output: .Succeeded { stdout: "\n\n" },
         },
     )?
     assert summary.ran_count == 1
@@ -420,11 +420,12 @@ test "empty output drops previous reading and reports no activity" {
 
 test "invalid output keeps previous reading and marks failure" {
     let existing = "kintsugi_probe_reading{$LABELS} 7.5\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1000\n"
+    let expected = "kintsugi_probe_reading{$LABELS} 7.5\nkintsugi_probe_success{$LABELS} 0\nkintsugi_probe_last_run_seconds{$LABELS} 1500\n"
     let summary = execute_probe(
         default_interval_config(300, 300),
         false,
         ProbeScript {
-            initial_record: .Some(existing),
+            initial_record: .Some(existing.clone()),
             now_seconds: 1_500,
             output: .Succeeded { stdout: "not a number\n" },
         },
@@ -432,8 +433,33 @@ test "invalid output keeps previous reading and marks failure" {
     assert summary.ran_count == 1
     assert summary.stdout == ""
     assert summary.stderr == "Could not tell: the check must print one number, or nothing when there was no activity."
-    let expected = "kintsugi_probe_reading{$LABELS} 7.5\nkintsugi_probe_success{$LABELS} 0\nkintsugi_probe_last_run_seconds{$LABELS} 1500\n"
-    assert summary.record == .Some(expected)
+    assert summary.record == .Some(expected.clone())
+    for output in [" \n", " 42\n", "\n42\n", "42 \n"] {
+        let whitespace = execute_probe(
+            default_interval_config(300, 300),
+            false,
+            ProbeScript {
+                initial_record: .Some(existing.clone()),
+                now_seconds: 1_500,
+                output: .Succeeded { stdout: output.clone() },
+            },
+        )?
+        assert whitespace.stdout == ""
+        assert whitespace.stderr == "Could not tell: the check must print one number, or nothing when there was no activity."
+        assert whitespace.record == .Some(expected.clone())
+    }
+    let trailing_newlines = execute_probe(
+        default_interval_config(300, 300),
+        false,
+        ProbeScript {
+            now_seconds: 1_500,
+            output: .Succeeded { stdout: "42\n\n\n" },
+        },
+    )?
+    assert trailing_newlines.stdout == "Reading: 42. Target: at least 1."
+    assert trailing_newlines.stderr == ""
+    let trailing_expected = "kintsugi_probe_reading{$LABELS} 42\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1500\n"
+    assert trailing_newlines.record == .Some(trailing_expected)
 }
 
 test "numeric validation matches probe regex edge cases" {

@@ -34,6 +34,14 @@ priv fn is_ascii_digit(byte: u8) -> bool {
     byte >= '0' && byte <= '9'
 }
 
+priv fn strip_trailing_newlines(stdout: str) -> str {
+    let end = stdout.len()
+    while end > 0 && stdout.byte(end - 1) == '\n' {
+        end -= 1
+    }
+    stdout[0..end].clone()
+}
+
 pub fn is_valid_number(text: str) -> bool {
     let n = text.len()
     if n == 0 {
@@ -177,12 +185,12 @@ pub fn run_probe(config: ProbeConfig, if_due: bool) needs { ProbeHost } fails { 
             success = 0
         },
         .Succeeded { stdout } => {
-            let trimmed = stdout.trim()
-            if trimmed.is_empty() {
+            let captured = strip_trailing_newlines(stdout)
+            if captured.is_empty() {
                 ProbeHost.write_stdout("No activity to measure.")?
-            } else if is_valid_number(trimmed) {
-                ProbeHost.write_stdout("Reading: $trimmed. Target: ${config.target}.")?
-                reading = .Some(trimmed)
+            } else if is_valid_number(captured) {
+                ProbeHost.write_stdout("Reading: $captured. Target: ${config.target}.")?
+                reading = .Some(captured)
             } else {
                 ProbeHost.write_stderr("Could not tell: the check must print one number, or nothing when there was no activity.")
                 success = 0
