@@ -324,7 +324,7 @@ let
     NOTIFY_COMMAND = cfg.notify.command;
     INSTRUCTIONS = cfg.instructions;
     REPAIR_DIR = "/var/lib/kintsugi/repair-sessions";
-    PROTOCOLS_DIR = "${approvedProtocols}";
+    PROTOCOLS_DIR = "${availableProtocols}";
     REMIND_SECONDS = toString (durationSeconds cfg.timing.remindAfter);
     MAX_TRIES = toString cfg.timing.maxTries;
   };
@@ -379,10 +379,21 @@ let
 
   protocolPackages = import ./protocols { inherit pkgs; };
   packageConflict = cfg.protocols.package-conflict;
-  packageConflictApproved =
-    packageConflict != null && packageConflict.approved == packageConflict.version;
   packageConflictWatched = packageConflict.units ++ lib.attrNames packageConflict.updates;
   packageConflictRetry = "kintsugi-package-conflict-retry";
+  packageConflictPrompts = pkgs.linkFarm "kintsugi-package-conflict-prompts" (
+    lib.mapAttrs'
+      (name: text: {
+        name = "${name}.md";
+        value = pkgs.writeText "${name}.md" text;
+      })
+      (
+        packageConflict.prompts
+        // {
+          choose = builtins.readFile ./protocols/package-conflict/prompts/choose.md;
+        }
+      )
+  );
   packageConflictCommand = pkgs.writeShellApplication {
     name = "kintsugi-package-conflict";
     inherit excludeShellChecks;
@@ -394,7 +405,14 @@ let
       REPOSITORY = packageConflict.repository;
       BRANCH = packageConflict.branch;
       RETRY_UNIT = "${packageConflictRetry}.service";
-    };
+      PROMPTS_DIR = packageConflictPrompts;
+      REPAIR_SECONDS = toString (durationSeconds packageConflict.repairTimeout);
+      WAIT_SECONDS = toString (durationSeconds packageConflict.waitTimeout);
+    }
+    // lib.mapAttrs' (cause: response: {
+      name = "ON_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] cause)}";
+      value = response;
+    }) packageConflict.responses;
     text = ''
       PATH=$PATH:${
         lib.makeBinPath [
@@ -402,7 +420,7 @@ let
           pkgs.systemd
         ]
       }
-      exec ${lib.getExe protocolPackages.package-conflict} "$@"
+      exec ${lib.getExe packageConflict.package} "$@"
     '';
   };
   packageConflictRetryScript = pkgs.writeShellScriptBin packageConflictRetry (
@@ -415,8 +433,8 @@ let
       fi
     '') packageConflict.units
   );
-  approvedProtocols = pkgs.linkFarm "kintsugi-protocols" (
-    lib.optionalAttrs packageConflictApproved {
+  availableProtocols = pkgs.linkFarm "kintsugi-protocols" (
+    lib.optionalAttrs (packageConflict != null) {
       package-conflict = lib.getExe packageConflictCommand;
     }
   );
@@ -499,22 +517,10 @@ in
 
     protocols.package-conflict = mkOption {
       default = null;
-      description = "The protocol for package conflicts that stop a build or upgrade. A failure of its units follows it once its version is approved, and goes to the agent without it until then.";
+      description = "The protocol for package conflicts that stop a build or upgrade. Name the units and the need, and everything else has a default that can be overridden. Unset, the host does not use it.";
       type = types.nullOr (
         types.submodule {
           options = {
-            version = mkOption {
-              type = types.str;
-              readOnly = true;
-              default = protocolPackages.package-conflict.version;
-              defaultText = lib.literalMD "a hash of the protocol's code, prompts and scenarios";
-              description = "The version of the protocol this configuration contains.";
-            };
-            approved = mkOption {
-              type = types.nullOr types.str;
-              default = null;
-              description = "The version a person approved after `kintsugi-package-conflict replay` passed. Any change to the code, prompts or scenarios needs a new approval.";
-            };
             need = mkOption {
               type = types.str;
               description = "The declared need a failure of these units threatens.";
@@ -535,7 +541,8 @@ in
             };
             repository = mkOption {
               type = types.str;
-              example = "/etc/nixos";
+              default = cfg.agent.directory;
+              defaultText = lib.literalExpression "config.services.kintsugi.agent.directory";
               description = "A clone of the repository the units build from, which the Kintsugi user may fetch in. Only its remote-tracking branch is updated.";
             };
             branch = mkOption {
@@ -546,7 +553,61 @@ in
             instructions = mkOption {
               type = types.str;
               default = "";
-              description = "How a repair is delivered and checked in this repository, for the repair agent.";
+              description = "How a repair is delivered and checked in this repository, added to what the repair agent is told.";
+            };
+            responses =
+              lib.mapAttrs
+                (
+                  cause: default:
+                  mkOption {
+                    type = types.enum [
+                      "repair"
+                      "retry"
+                      "leave"
+                      "ask"
+                    ];
+                    inherit default;
+                    description = "What to do when a failed build or upgrade is diagnosed as `${cause}`: start the repair agent, run the units again, change nothing, or ask the person.";
+                  }
+                )
+                {
+                  package-conflict = "repair";
+                  transient = "retry";
+                  reboot-required = "leave";
+                  service-degraded = "leave";
+                  unclear = "ask";
+                };
+            prompts =
+              lib.mapAttrs
+                (
+                  name: description:
+                  mkOption {
+                    type = types.lines;
+                    default = builtins.readFile ./protocols/package-conflict/prompts/${name}.md;
+                    defaultText = lib.literalMD "the text of `nix/protocols/package-conflict/prompts/${name}.md`";
+                    inherit description;
+                  }
+                )
+                {
+                  diagnose = "What the diagnosing agent is told. Its answer must end with a `DIAGNOSIS:` line naming one of the `responses`.";
+                  repair = "What the repair agent is told about its task and limits. Its answer must end with a `MERGED:` or `BLOCKED:` line, as the default says.";
+                  fixing = "How the repair agent chooses a fix, such as when to add a dated workaround. `kintsugi-package-conflict replay` tests it against recorded failures.";
+                };
+            repairTimeout = mkOption {
+              type = duration;
+              default = "4h";
+              description = "How long the repair agent may work.";
+            };
+            waitTimeout = mkOption {
+              type = duration;
+              default = "3h30m";
+              description = "How long to wait for running units to finish, before diagnosing and again after a retry.";
+            };
+            package = mkOption {
+              type = types.package;
+              default = protocolPackages.package-conflict;
+              defaultText = lib.literalMD "Kintsugi's own workflow";
+              description = "The program that runs the protocol. Replace it to change the order of the steps themselves.";
             };
           };
         }
@@ -649,10 +710,6 @@ in
           message = "Kintsugi's package-conflict protocol watches a unit that no service defines: ${lib.concatStringsSep ", " packageConflictWatched}.";
         }
       ];
-
-      warnings =
-        lib.optional (cfg.enable && packageConflict != null && !packageConflictApproved)
-          "Kintsugi's package-conflict protocol ${packageConflict.version} is not approved, so agents repair package conflicts without it. Run `kintsugi-package-conflict replay`, then set `services.kintsugi.protocols.package-conflict.approved` to that version.";
 
       services.kintsugi.package = escalate;
       services.prometheus.rules = lib.optional (cfg.enable && watchedEntries != [ ]) rulesJson;
@@ -762,31 +819,13 @@ in
                 lib.mapAttrsToList (unit: instructions: ''
                   ${lib.escapeShellArg unit}${lib.optionalString (lib.hasSuffix "@" unit) "*"}.service)
                     exec ${lib.getExe escalate} --protocol package-conflict --subject "$1" ${lib.escapeShellArg packageConflict.need} "The update $1 failed before it was merged." ${
-                      lib.escapeShellArg (
-                        instructions
-                        + "\n"
-                        + packageConflict.instructions
-                        + lib.optionalString (
-                          !packageConflictApproved
-                        ) "\nOnce it is merged, build and upgrade with: systemctl start --no-block ${packageConflictRetry}"
-                      )
+                      lib.escapeShellArg (instructions + "\n" + packageConflict.instructions)
                     }
                     ;;
                 '') packageConflict.updates
               )}
               esac
-              ${lib.getExe escalate} --protocol package-conflict ${lib.escapeShellArg packageConflict.need} "$1 failed." ${
-                lib.escapeShellArg (
-                  packageConflict.instructions
-                  + lib.optionalString (!packageConflictApproved) ''
-
-                    Its logs are in: journalctl ${
-                      lib.concatMapStringsSep " " (unit: "-u ${unit}") packageConflict.units
-                    }
-                    Once a fix is merged, build and upgrade again with: systemctl start --no-block ${packageConflictRetry}
-                  ''
-                )
-              }
+              ${lib.getExe escalate} --protocol package-conflict ${lib.escapeShellArg packageConflict.need} "$1 failed." ${lib.escapeShellArg (packageConflict.instructions)}
             '';
           };
           ${packageConflictRetry} = {

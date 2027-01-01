@@ -10,6 +10,15 @@ pub enum Diagnosis {
     Unclear
 }
 
+/// What the system does about a diagnosis.
+@derive(Copy, Eq, Show)
+pub enum Response {
+    Repair
+    Retry
+    Leave
+    Ask
+}
+
 /// Whether the builds and upgrades this protocol repairs are in order.
 @derive(Copy, Eq, Show)
 pub enum Status {
@@ -44,6 +53,8 @@ pub service Desk {
     fn retry_status() -> Status fails { Trouble };
     fn evidence() -> str fails { Trouble };
     fn diagnose(evidence: str, report: str) -> str fails { Trouble };
+    /// What this system does about `diagnosis`.
+    fn response(diagnosis: Diagnosis) -> Response fails { Trouble };
     fn repair(evidence: str, report: str) -> str fails { Trouble };
     /// The revision the next build would use.
     fn head() -> str fails { Trouble };
@@ -55,10 +66,9 @@ pub service Desk {
     fn retry() fails { Trouble };
     fn ask(title: str, details: str) fails { Trouble };
     fn pause();
+    /// How many pauses to wait for running units.
+    fn patience() -> u64 fails { Trouble };
 }
-
-/// One reading a minute for three and a half hours.
-const MAX_READINGS: u64 = 210
 
 /// The name an agent and a scenario use for a diagnosis.
 pub fn diagnosis_name(diagnosis: Diagnosis) -> str {
@@ -140,7 +150,7 @@ pub fn parse_repair(reply: str) -> Repair {
 }
 
 priv fn settle() -> Status needs { Desk } fails { Trouble } {
-    for _ in 0..MAX_READINGS {
+    for _ in 0..Desk.patience()? {
         let status = Desk.status()?
         if status != .Running {
             return status
@@ -151,7 +161,7 @@ priv fn settle() -> Status needs { Desk } fails { Trouble } {
 }
 
 priv fn settle_retry() -> Status needs { Desk } fails { Trouble } {
-    for _ in 0..MAX_READINGS {
+    for _ in 0..Desk.patience()? {
         let retry = Desk.retry_status()?
         let status = Desk.status()?
         if retry == .Running || status == .Running {
@@ -226,11 +236,12 @@ pub fn run(report: str, updating: bool) -> str needs { Desk } fails { Trouble } 
     }
     let evidence = Desk.evidence()?
     let reply = Desk.diagnose(evidence, report)?
-    match parse_diagnosis(reply) {
-        .PackageConflict => repair_conflict(evidence, report, "The package conflict was fixed and merged.")?,
-        .Transient => retry("The failure looked temporary, so nothing was changed.")?,
-        .RebootRequired => "The new system only needs a reboot, which the system's own upgrade does. Nothing was changed.\n\n$reply",
-        .ServiceDegraded => "The packages build. A service is unwell, which service monitoring handles. Nothing was changed.\n\n$reply",
-        .Unclear => hand_over("The cause is unclear.", reply)?,
+    let diagnosis = parse_diagnosis(reply)
+    let cause = diagnosis_name(diagnosis)
+    match Desk.response(diagnosis)? {
+        .Repair => repair_conflict(evidence, report, "The cause was $cause. It was fixed and merged.")?,
+        .Retry => retry("The cause was $cause, so nothing was changed before trying again.")?,
+        .Leave => "The cause was $cause, which is left alone here. Nothing was changed.\n\n$reply",
+        .Ask => hand_over("The cause is $cause.", reply)?,
     }
 }

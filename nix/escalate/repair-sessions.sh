@@ -70,7 +70,7 @@ run_agent() {
   if [ -e "$session/protocol" ]; then
     if protocol=$(find_protocol "$(cat "$session/protocol")"); then
       command=("$protocol" repair "$session")
-      limit=12h
+      limit=0
     elif [ -n "$INSTRUCTIONS" ]; then
       text+=$'\n\n'"$INSTRUCTIONS"
     fi

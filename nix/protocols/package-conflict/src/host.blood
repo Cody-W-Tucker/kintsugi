@@ -19,6 +19,11 @@ pub fn setting(name: str) -> str needs { std.sys.Env } fails { package_conflict.
     std.sys.Env.var_non_empty(name) ?? fail trouble("$name is not set")
 }
 
+/// The environment variable `name` as a whole number.
+priv fn number(name: str) -> u64 needs { std.sys.Env } fails { package_conflict.Trouble } {
+    std.num.parse_u64(setting(name)?) ?? fail trouble("$name is not a whole number")
+}
+
 /// Runs `program`, feeding it `input`.
 priv fn finish(program: str, args: [str], input: str, seconds: u64) -> Finished needs { std.sys.Process } fails { package_conflict.Trouble } {
     let cmd = std.sys.command(program)
@@ -72,7 +77,11 @@ pub fn tail(text: str, max: u64) -> str {
 /// Reads a file below the protocol's own directory.
 pub fn read(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { package_conflict.Trouble } {
     let root = setting("PROTOCOL_ROOT")?
-    std.sys.Fs.read_text("$root/$path") catch {
+    read_file("$root/$path")?
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { package_conflict.Trouble } {
+    std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => fail trouble("could not read $path"),
         std.Malformed { .. } => fail trouble("$path is not UTF-8"),
     }
@@ -82,9 +91,10 @@ priv fn prompt(names: [str], report: str, evidence: str) -> str needs {
     std.sys.Env,
     std.sys.Fs,
 } fails { package_conflict.Trouble } {
+    let directory = setting("PROMPTS_DIR")?
     let instructions = ""
     for name in names {
-        let part = read("prompts/$name.md")?
+        let part = read_file("$directory/$name.md")?
         instructions = "$instructions$part\n"
     }
     let shown = tail(evidence, MAX_EVIDENCE_BYTES)
@@ -187,8 +197,25 @@ pub layer Live(move session: str): package_conflict.Desk needs {
     fn diagnose(evidence: str, report: str) -> str fails { package_conflict.Trouble } {
         package_conflict.host.diagnose(evidence, report)?
     }
+    fn response(diagnosis: package_conflict.Diagnosis) -> package_conflict.Response fails { package_conflict.Trouble } {
+        let name = match diagnosis {
+            .PackageConflict => "ON_PACKAGE_CONFLICT",
+            .Transient => "ON_TRANSIENT",
+            .RebootRequired => "ON_REBOOT_REQUIRED",
+            .ServiceDegraded => "ON_SERVICE_DEGRADED",
+            .Unclear => "ON_UNCLEAR",
+        }
+        let wanted = setting(name)?
+        match wanted {
+            "repair" => .Repair,
+            "retry" => .Retry,
+            "leave" => .Leave,
+            "ask" => .Ask,
+            _ => fail trouble("$name is not a response: $wanted"),
+        }
+    }
     fn repair(evidence: str, report: str) -> str fails { package_conflict.Trouble } {
-        succeed(setting("AGENT_COMMAND")?, [session.clone()], prompt(["repair", "fixing"], report, evidence)?, 14400)?
+        succeed(setting("AGENT_COMMAND")?, [session.clone()], prompt(["repair", "fixing"], report, evidence)?, number("REPAIR_SECONDS")?)?
     }
     fn head() -> str fails { package_conflict.Trouble } {
         let branch = setting("BRANCH")?
@@ -223,5 +250,8 @@ pub layer Live(move session: str): package_conflict.Desk needs {
     }
     fn pause() {
         std.sys.Clock.sleep(std.time.seconds(60))
+    }
+    fn patience() -> u64 fails { package_conflict.Trouble } {
+        number("WAIT_SECONDS")? / 60 + 1
     }
 }

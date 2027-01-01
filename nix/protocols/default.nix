@@ -40,22 +40,9 @@ let
 
   protocol =
     name: src:
-    let
-      plumbing = builtins.concatStringsSep "\n" [
-        blood.version
-        release.hash
-        buildSh
-        installCompilerSh
-      ];
-      version = builtins.substring 0 12 (
-        builtins.hashString "sha256" (
-          builtins.unsafeDiscardStringContext "${plumbing} ${builtins.path { path = src; }}"
-        )
-      );
-    in
     pkgs.stdenvNoCC.mkDerivation {
-      pname = "kintsugi-${name}";
-      inherit version src;
+      name = "kintsugi-${name}";
+      inherit src;
       nativeBuildInputs = [
         blood
         pkgs.clang
@@ -64,7 +51,6 @@ let
       BLOOD_CPU = "generic";
       PROTOCOL_OUT = builtins.placeholder "out";
       PROTOCOL_NAME = "kintsugi-${name}";
-      PROTOCOL_VERSION = version;
       buildPhase = buildSh;
       dontInstall = true;
       meta = {

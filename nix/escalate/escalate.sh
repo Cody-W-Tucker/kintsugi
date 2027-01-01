@@ -41,7 +41,7 @@ base=$(
   printf '%s' "${parts[*]}"
 )
 if [ -n "$protocol" ] && ! find_protocol "$protocol" >/dev/null; then
-  echo "escalate: the protocol $protocol is not approved on this machine, so the agent gets this without it" >&2
+  echo "escalate: the protocol $protocol is not set up on this machine, so the agent gets this without it" >&2
   protocol=""
 fi
 same_subject() {

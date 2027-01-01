@@ -38,19 +38,19 @@ until_posted() {
   fail "nothing was posted that says: $1"
 }
 
-start left-alone "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" reboot-required
+start left-alone "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" reboot-required
 ./escalate-left-alone --protocol package-conflict updates "The retry failed too." ""
 [ "$(find state-left-alone/repair-sessions -name protocol | wc -l)" = 1 ] || fail "a running protocol was started twice"
 ./sessions-left-alone &
 running=$!
-until_posted "only needs a reboot"
+until_posted "reboot-required, which is left alone"
 kill "$running"
 grep -q "the build log" "$STUBS/diagnose.in" || fail "the diagnosing agent did not get the evidence"
 [ ! -e "$STUBS/agent.in" ] || fail "a reboot started the repair agent"
 [ ! -e "$STUBS/retried" ] || fail "a reboot started a retry"
 grep -qx "done 1" "$STUBS/board" || fail "the quiet task was left open"
 
-start asked "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" unclear
+start asked "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" unclear
 ./sessions-asked &
 running=$!
 until_posted "I asked the person"
@@ -68,7 +68,7 @@ done
 ./escalate-asked --protocol package-conflict updates "The overnight build failed." "Fix it carefully."
 [ "$(find state-asked/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)" = $((sessions_before + 1)) ] || fail "an answered question kept suppressing reports"
 
-start dismissed "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" unclear
+start dismissed "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" unclear
 ./sessions-dismissed &
 running=$!
 until_posted "I asked the person"
@@ -87,7 +87,7 @@ git clone --quiet upstream seed 2>/dev/null
 git -C seed commit --quiet --allow-empty -m "Break it"
 git -C seed push --quiet origin main
 git clone --quiet upstream repository
-start repaired "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" package-conflict
+start repaired "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" package-conflict
 git clone --quiet upstream "$STUBS/merges"
 ./sessions-repaired &
 running=$!
@@ -101,7 +101,7 @@ report_update() {
   bash "report-$1" "$2"
 }
 
-start undated "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" unclear
+start undated "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" unclear
 rm -rf "state-undated/repair-sessions"
 printf 'inactive\n' >"$STUBS/state-build"
 git clone --quiet upstream "$STUBS/merges"
@@ -120,7 +120,7 @@ wait "$running" || true
 [ ! -e "$STUBS/retried" ] || fail "an undated workaround was retried"
 grep -qF "Continue the unfinished branch." "$STUBS/agent.in" || fail "the agent was not told where the update is"
 
-start dated "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" unclear
+start dated "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" unclear
 rm -rf "state-dated/repair-sessions"
 printf 'inactive\n' >"$STUBS/state-build"
 git clone --quiet upstream "$STUBS/merges"
@@ -133,7 +133,18 @@ until_posted "The retry succeeded"
 kill "$running"
 grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the finished update was not built"
 
-start never-started "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+start overridden "$OVERRIDDEN_ESCALATE" "$OVERRIDDEN_SESSIONS" transient
+git clone --quiet upstream "$STUBS/merges"
+./sessions-overridden &
+running=$!
+until_posted "The retry succeeded"
+kill "$running"
+grep -qF "OWN FIXING RULES" "$STUBS/agent.in" || fail "the host's own response or prompt was not used"
+if grep -qF "Choosing the fix" "$STUBS/agent.in"; then
+  fail "the default prompt was sent beside the host's own"
+fi
+
+start never-started "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" transient
 echo failed >"$STUBS/retry-outcome"
 ./sessions-never-started &
 running=$!
@@ -144,7 +155,7 @@ if grep -q "retry succeeded" "$STUBS/posts"; then
   fail "a retry that never started a unit was reported as succeeded"
 fi
 
-start activating "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+start activating "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" transient
 echo activating >"$STUBS/retry-outcome"
 ./sessions-activating &
 running=$!
@@ -152,7 +163,7 @@ until_posted "The retry succeeded" 180
 kill "$running"
 grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the retry was not started"
 
-start stale-retry "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+start stale-retry "$CONFIGURED_ESCALATE" "$CONFIGURED_SESSIONS" transient
 printf 'inactive\n' >"$STUBS/state-build"
 printf 'failed\n' >"$STUBS/state-kintsugi-package-conflict-retry.service"
 ./sessions-stale-retry &
@@ -191,12 +202,12 @@ if ! "$RETRY_SCRIPT"; then
 fi
 [ "$(grep -c '' "$STUBS/started")" = 2 ] || fail "the retry script did not start both units"
 
-start outdated "$OUTDATED_ESCALATE" "$OUTDATED_SESSIONS" reboot-required
-./sessions-outdated &
+start without "$WITHOUT_ESCALATE" "$WITHOUT_SESSIONS" reboot-required
+./sessions-without &
 running=$!
 until_posted "The agent took over"
 kill "$running"
-[ ! -e "$STUBS/diagnose.in" ] || fail "a version nobody approved was used"
+[ ! -e "$STUBS/diagnose.in" ] || fail "a protocol the host does not use ran"
 grep -qF "HOST INSTRUCTIONS" "$STUBS/agent.in" || fail "the ordinary agent lost its instructions"
 
 touch "${out:?}"
