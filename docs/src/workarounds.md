@@ -36,7 +36,7 @@ flowchart TB
 | Workaround entries | Builds warn on obsolete, due, or undeclared-need entries | [nix/workarounds.nix](../../nix/workarounds.nix) |
 | Per-host reading | Each host's and user's entries, messages, and probe programs | [nix/kin/workarounds.nix](../../nix/kin/workarounds.nix) |
 | Listing | Groups entries by name and scope across hosts, soonest review first | [nix/kin/workarounds.jq](../../nix/kin/workarounds.jq) |
-| Workarounds objective | When `flake.lock` changes, counts entries to act on from the newest commit of `agent.directory`; above zero it alerts like any objective | [nix/kintsugi.nix](../../nix/kintsugi.nix), [nix/escalate/workarounds.sh](../../nix/escalate/workarounds.sh) |
+| Workarounds objective | When `flake.lock` changes, counts entries to act on from the newest commit of `agent.directory`; above zero it alerts like any objective | [nix/kintsugi.nix](../../nix/kintsugi.nix), [nix/escalate/workarounds.sh](../../nix/escalate/workarounds.sh), [src/probes/](../../src/probes/) |
 | Skill | How an agent declares, tests, and removes a workaround | [skills/kintsugi-workarounds/](../../skills/kintsugi-workarounds/) |
 
 ## Declaring
@@ -83,6 +83,7 @@ When a system starts running with a different `flake.lock`, the objective runs i
 - The timer still ticks hourly, but with an unchanged lock file it only compares the recorded hash and stops.
 - A failed probe run is tried again at the next tick, instead of waiting for another update.
 - **What it relies on:** the probe fetches the newest commit of the default branch of the checkout in `agent.directory`, leaving its checked-out files untouched.
+- The Blood counter is `kintsugi workarounds-probe`, using `KIN_COMMAND` or `kin`; Nix still runs the shell counter until the final wiring.
 - **What you can change:** whether `workarounds.flake` is set.
 - With `workarounds.flake` unset, no objective runs, and updating the system stays the only prompt to remove one.
 - The agent confirms the breakage is gone before removing, merges a confirmed removal whose checks pass, and asks when only the person can judge.
