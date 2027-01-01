@@ -394,7 +394,15 @@ pub fn run_check(config: CheckerConfig) -> u8 needs {
             a.active_at.clone()
         })
         for alert in host_alerts {
-            if !process_alert(alert, host, config)? {
+            let processed = try {
+                process_alert(alert, host, config)?
+            } catch {
+                kintsugi.common.Trouble { message } => {
+                    std.sys.Stdio.eprintln("kintsugi-escalate-alerts: $message")
+                    false
+                },
+            }
+            if !processed {
                 status = 1
             }
         }

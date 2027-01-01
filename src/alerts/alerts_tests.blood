@@ -13,6 +13,7 @@ priv struct FakeState {
     next_ask_outcome: kintsugi.escalate.AskOutcome = .Created { task_id: "task-1" }
     ask_counter: u64 = 0
     done_succeeds: bool = true
+    fail_ensure_problem_dir: Option<str> = .None
     dirs: Set<str>
     files: Map<str, str>
     mtimes: Map<str, i64>
@@ -28,6 +29,7 @@ priv service Harness {
     fn set_asked_fails(fails: bool);
     fn set_ask_outcome(move outcome: kintsugi.escalate.AskOutcome);
     fn set_done_succeeds(ok: bool);
+    fn set_fail_ensure_problem_dir(problem: str);
     fn put_dir(problem: str);
     fn put_file(rel_path: str, content: str, mtime_s: i64);
     fn has_dir(problem: str) -> bool;
@@ -205,6 +207,12 @@ priv layer ScriptedEnv(move state: std.sync.Shared<std.sync.Mutex<FakeState>>):
     }
 
     fn ensure_problem_dir(problem: str) fails { kintsugi.common.Trouble } {
+        let fails_for = std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+            st.fail_ensure_problem_dir.clone()
+        })
+        if fails_for is .Some(failing) && failing == problem {
+            fail kintsugi.common.trouble("could not create problem directory")
+        }
         std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
             let _ = st.dirs.insert(problem.clone())
         })
@@ -351,6 +359,12 @@ priv layer ScriptedEnv(move state: std.sync.Shared<std.sync.Mutex<FakeState>>):
     fn set_ask_outcome(move outcome: kintsugi.escalate.AskOutcome) {
         std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
             st.next_ask_outcome = move outcome
+        })
+    }
+
+    fn set_fail_ensure_problem_dir(problem: str) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.fail_ensure_problem_dir = .Some(problem.clone())
         })
     }
 
@@ -898,6 +912,42 @@ test "recovery keeps problem dir when closing reminder fails" {
         assert kintsugi.alerts.run_check(default_config())? == 0
         assert Harness.has_dir(key)
         assert Harness.has_file("$key/told-person")
+    }
+}
+
+test "one alert store failure does not stop later hosts and exits 1" {
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let failing_key = kintsugi.alerts.problem_key(map_of([("alertname", "broken-store"), ("host", "nas")]))
+        let later_key = kintsugi.alerts.problem_key(map_of([("alertname", "later-notice"), ("host", "zeta")]))
+        Harness.set_fail_ensure_problem_dir(failing_key.clone())
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "broken-store", "host": "nas"},
+                "annotations": {"summary": "Broken store.", "notifyOnly": "true"}
+              },
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "later-notice", "host": "zeta"},
+                "annotations": {"summary": "Later notice.", "notifyOnly": "true"}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 1
+        let stderr = std.sys.Stdio.Capture.stderr_text()?
+        assert stderr.contains("kintsugi-escalate-alerts: could not create problem directory")
+        assert (Harness.read_file("$later_key/told-person") ?? "").trim() == "task-1"
+        let events = Harness.take_events()
+        assert events.len() == 1
+        assert events[0].contains("Later notice.")
     }
 }
 
