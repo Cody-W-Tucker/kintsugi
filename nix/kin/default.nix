@@ -1,6 +1,6 @@
 {
   pkgs,
-  kintsugi ? import ../kintsugi-bin.nix { inherit pkgs; },
+  kintsugi,
 }:
 let
   inherit (pkgs) lib;
