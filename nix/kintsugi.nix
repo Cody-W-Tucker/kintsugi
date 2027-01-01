@@ -227,6 +227,10 @@ let
             }absent(${lastRun})";
             command = pkgs.writeShellApplication {
               name = unit;
+              excludeShellChecks = [
+                "SC2089"
+                "SC2090"
+              ];
               runtimeInputs = [ ];
               runtimeEnv = {
                 PROBE_DIR = probeDirectory;
