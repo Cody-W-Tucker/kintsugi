@@ -56,9 +56,10 @@ flowchart TB
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
 | Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, the direct command, the package-conflict protocol when a host sets it, and the wiring from listed build, upgrade and update units to the protocol and its retry service | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
+| Kintsugi binary | One Blood binary dispatched by subcommand, wrapped thinly by Nix for each service and command | [src/main.blood](../../src/main.blood), [src/common/](../../src/common/), [nix/kintsugi-bin.nix](../../nix/kintsugi-bin.nix) |
 | Blood alert checker and shared escalation primitives | The checker the timer runs, dispatched as the binary's escalate-alerts subcommand through a Nix wrapper | [src/alerts/](../../src/alerts/), [src/escalate/](../../src/escalate/) |
 | Blood direct reports and session runner | The direct command and session service, dispatched as the binary's escalate and repair-sessions subcommands through Nix wrappers | [src/direct_escalate/](../../src/direct_escalate/), [src/sessions/](../../src/sessions/) |
-| Package-conflict protocol | Blood workflow dispatched as the `kintsugi` binary's package-conflict subcommand, with diagnosis, shared fixing rules and repair prompts, and recorded scenarios and fixes; replay asks the real diagnosing agent for each cause and fix choice | [src/](../../src/), [nix/protocols/](../../nix/protocols/), [nix/kintsugi-bin.nix](../../nix/kintsugi-bin.nix), [nix/blood.nix](../../nix/blood.nix) |
+| Package-conflict protocol | Blood workflow dispatched as the `kintsugi` binary's package-conflict subcommand, with diagnosis, shared fixing rules and repair prompts, and recorded scenarios and fixes; replay asks the real diagnosing agent for each cause and fix choice | [src/protocols/package_conflict/](../../src/protocols/package_conflict/), [nix/protocols/](../../nix/protocols/), [nix/blood.nix](../../nix/blood.nix) |
 | Skill | How an agent works one repair session to a verified fix | [skills/kintsugi-repair/](../../skills/kintsugi-repair/) |
 
 ## Alert checker
