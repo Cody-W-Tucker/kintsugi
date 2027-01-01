@@ -1,0 +1,146 @@
+namespace kintsugi.escalate
+
+priv const NOTIFY_TIMEOUT_SECONDS: u64 = 300
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const DEFAULT_ONLY_FALLBACK: u64 = 4
+
+@derive(Eq, Show)
+pub struct BoardTask {
+    pub id: str
+    pub title: str
+    pub state: str
+    pub closed_reason: Option<str>
+    pub quiet: bool
+    pub answer: Option<str>
+}
+
+@derive(Eq, Show)
+pub enum AskOutcome {
+    Created { task_id: str }
+    FallbackOnly
+    Failed { task_id: Option<str> }
+}
+
+pub service Board {
+    fn ask(session: str, title: str, details: str, quiet: bool) -> AskOutcome;
+    fn done(session: str, task_id: str) -> bool;
+    fn asked(session: str) -> Vec<BoardTask> fails { kintsugi.common.Trouble };
+}
+
+pub fn parse_board_tasks(output: str) -> Vec<BoardTask> fails { kintsugi.common.Trouble } {
+    let tasks: Vec<BoardTask> = []
+    for line in output.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let task = try {
+            let cursor = std.json.Cursor.new(std.bytes.of_str(trimmed))
+            BoardTask {
+                id: cursor.str_or("id", "")?,
+                title: cursor.str_or("title", "")?,
+                state: cursor.str_or("state", "")?,
+                closed_reason: cursor.opt_str("closed_reason")?,
+                quiet: cursor.bool_or("quiet", false)?,
+                answer: cursor.opt_str("answer")?,
+            }
+        } catch {
+            std.json.Bad { .. } => fail kintsugi.common.trouble("could not parse board task JSON"),
+        }
+        tasks.push(task)
+    }
+    tasks
+}
+
+priv fn build_notify_env(session: str) -> Vec<str> needs { std.sys.Env } {
+    let board_from = kintsugi.common.optional_env("BOARD_FROM") ?? "escalation"
+    let entries: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key != "BOARD_SESSION" && key != "BOARD_FROM" {
+            entries.push("$key=$value")
+        }
+    }
+    entries.push("BOARD_SESSION=$session")
+    entries.push("BOARD_FROM=$board_from")
+    entries
+}
+
+priv fn run_notify(session: str, args: [str], stdin_input: str) -> kintsugi.common.CommandOutput needs {
+    std.sys.Env,
+    std.sys.Process,
+} fails { kintsugi.common.Trouble } {
+    let program = kintsugi.common.required_env("NOTIFY_COMMAND")?
+    let cmd = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd.env = .Some(build_notify_env(session))
+    cmd.stderr = std.sys.Stream.Inherit
+    std.sys.timeout(mut cmd, NOTIFY_TIMEOUT_SECONDS * SECOND_NS)
+    let child = std.sys.spawn_stdin(cmd) catch {
+        e => fail kintsugi.common.trouble("could not start $program: $e"),
+    }
+    child.write_all(std.bytes.of_str(stdin_input)) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .BrokenPipe) {
+            std.sys.PipeChild.abort(move child)
+            fail kintsugi.common.trouble("could not write to $program")
+        },
+    }
+    let out = std.sys.PipeChild.close(move child) catch {
+        e => fail kintsugi.common.trouble("$program did not finish: $e"),
+    }
+    if out.timed_out {
+        fail kintsugi.common.trouble("$program ran longer than $NOTIFY_TIMEOUT_SECONDS seconds")
+    }
+    match out.status {
+        .Code { code } => kintsugi.common.CommandOutput { exit_code: code, trimmed_stdout: out.stdout.trim() },
+        _ => fail kintsugi.common.trouble("$program was killed"),
+    }
+}
+
+priv fn only_fallback_exit_code() -> u64 needs { std.sys.Env } {
+    match kintsugi.common.optional_env("ONLY_FALLBACK") {
+        .Some(raw) => std.num.parse_u64(raw) ?? DEFAULT_ONLY_FALLBACK,
+        .None => DEFAULT_ONLY_FALLBACK,
+    }
+}
+
+pub layer Board.Live: Board needs { std.sys.Env, std.sys.Process } {
+    fn ask(session: str, title: str, details: str, quiet: bool) -> AskOutcome {
+        let args: Vec<str> = ["ask"]
+        if quiet {
+            args.push("--quiet")
+        }
+        args.push(title.clone())
+        let done = run_notify(session, args.view_of(), "$details\n") catch {
+            kintsugi.common.Trouble { .. } => return .Failed { task_id: .None },
+        }
+        if done.exit_code == 0 {
+            return .Created { task_id: done.trimmed_stdout }
+        }
+        if done.exit_code.to_u64() == only_fallback_exit_code() {
+            return .FallbackOnly
+        }
+        let task_id: Option<str> = if done.trimmed_stdout.is_empty() {
+            .None
+        } else {
+            .Some(done.trimmed_stdout)
+        }
+        .Failed { task_id }
+    }
+
+    fn done(session: str, task_id: str) -> bool {
+        let out = run_notify(session, ["done", task_id.clone()], "") catch {
+            kintsugi.common.Trouble { .. } => return false,
+        }
+        out.exit_code == 0
+    }
+
+    fn asked(session: str) -> Vec<BoardTask> fails { kintsugi.common.Trouble } {
+        let out = run_notify(session, ["asked"], "")?
+        if out.exit_code != 0 {
+            fail kintsugi.common.trouble("notify asked exited with ${out.exit_code}")
+        }
+        parse_board_tasks(out.trimmed_stdout)?
+    }
+}

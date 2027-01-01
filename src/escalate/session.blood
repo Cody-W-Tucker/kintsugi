@@ -1,0 +1,27 @@
+namespace kintsugi.escalate
+
+priv fn wall_epoch_ns() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0u64 } else { ns.to_u64() }
+}
+
+pub fn generate_session_id() -> str needs { std.sys.Clock } {
+    "ses_kintsugi_${wall_epoch_ns()}"
+}
+
+pub fn enqueue_agent_prompt(repair_dir: str, session: str, prompt: str) needs {
+    std.sys.Clock,
+    std.sys.Fs,
+} fails { kintsugi.common.Trouble } {
+    let session_dir = "$repair_dir/$session"
+    std.sys.Fs.make_dir_all(session_dir) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create $session_dir"),
+    }
+    std.sys.Fs.with_lock("$session_dir.lock", std.os.FlockMode.Exclusive, || {
+        std.sys.Fs.make_dir_all(session_dir)?
+        let epoch_ns = wall_epoch_ns()
+        std.sys.Fs.write_atomic("$session_dir/prompt-$epoch_ns", std.bytes.of_str("$prompt\n"))?
+    }) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not enqueue prompt for $session"),
+    }
+}

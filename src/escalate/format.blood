@@ -1,0 +1,168 @@
+namespace kintsugi.escalate
+
+priv const NANOS_PER_SECOND: i64 = 1_000_000_000
+
+pub struct ProblemDetails {
+    pub host: str
+    pub summary: str = ""
+    pub kind: str = ""
+    pub value: str = ""
+    pub target: str = ""
+    pub objective_type: str = ""
+    pub query: str = ""
+    pub runbook: str = ""
+    pub experience: str = ""
+    pub part_of: str = ""
+    pub active_at: str = ""
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_valid_numeric_reading(raw: str) -> bool {
+    let n = raw.len()
+    if n == 0 {
+        return false
+    }
+    let i: u64 = 0
+    if raw.byte(i) == '-' {
+        i += 1
+    }
+    let int_start = i
+    while i < n && is_ascii_digit(raw.byte(i)) {
+        i += 1
+    }
+    if i == int_start {
+        return false
+    }
+    if i < n && raw.byte(i) == '.' {
+        i += 1
+        let frac_start = i
+        while i < n && is_ascii_digit(raw.byte(i)) {
+            i += 1
+        }
+        if i == frac_start {
+            return false
+        }
+    }
+    if i < n && (raw.byte(i) == 'e' || raw.byte(i) == 'E') {
+        i += 1
+        if i < n && (raw.byte(i) == '+' || raw.byte(i) == '-') {
+            i += 1
+        }
+        let exp_start = i
+        while i < n && is_ascii_digit(raw.byte(i)) {
+            i += 1
+        }
+        if i == exp_start {
+            return false
+        }
+    }
+    i == n
+}
+
+pub fn format_reading(raw: str) -> Option<str> {
+    if !is_valid_numeric_reading(raw) {
+        return .None
+    }
+    let parsed = std.num.parse_f64(raw) catch {
+        std.Malformed { .. } => return .None,
+    }
+    let formatted = std.text.fmt_f64_fixed_ties_even(parsed, 2)
+    if formatted == "NaN" || formatted == "inf" || formatted == "-inf" {
+        return .None
+    }
+    if formatted.contains(".") {
+        if formatted.ends_with("0") {
+            formatted = formatted[0..formatted.len() - 1].clone()
+        }
+        if formatted.ends_with("0") {
+            formatted = formatted[0..formatted.len() - 1].clone()
+        }
+        if formatted.ends_with(".") {
+            formatted = formatted[0..formatted.len() - 1].clone()
+        }
+    }
+    if formatted == "-0" {
+        formatted = "0"
+    }
+    .Some(formatted)
+}
+
+priv fn floor_div_seconds(ns: i64) -> i64 {
+    let q = ns / NANOS_PER_SECOND
+    let r = ns % NANOS_PER_SECOND
+    if r < 0 { q - 1 } else { q }
+}
+
+pub fn duration_since(active_at: str) -> str needs { std.sys.Clock } {
+    if active_at.is_empty() {
+        return ""
+    }
+    let started = std.time.parse_rfc3339(active_at) catch {
+        std.Malformed { .. } => return "",
+    }
+    let now_s = floor_div_seconds(std.sys.Clock.wall().ns)
+    let start_s = floor_div_seconds(started.ns)
+    let seconds = if now_s > start_s { (now_s - start_s).to_u64() } else { 0u64 }
+    if seconds >= 86400 {
+        "${seconds / 86400}d"
+    } else if seconds >= 3600 {
+        "${seconds / 3600}h"
+    } else if seconds >= 60 {
+        "${seconds / 60}m"
+    } else {
+        "${seconds}s"
+    }
+}
+
+priv fn capitalize_first_ascii(text: str) -> str {
+    if text.is_empty() {
+        return ""
+    }
+    let first = text.byte(0)
+    if first >= 'a' && first <= 'z' {
+        let out = std.bytes.Bytes.with_capacity(text.len())
+        out.push_byte(first - 32u8)
+        out.push_str(text[1..text.len()])
+        return out.to_str() ?? text.clone()
+    }
+    text.clone()
+}
+
+pub fn format_problem_block(details: ProblemDetails) -> str needs { std.sys.Clock } {
+    let parts: Vec<str> = []
+    if !details.summary.is_empty() {
+        parts.push(details.summary.clone())
+    }
+    if details.kind == "objective" && !details.target.is_empty() {
+        if format_reading(details.value) is .Some(formatted) {
+            let duration = duration_since(details.active_at)
+            let label = if !details.objective_type.is_empty() {
+                capitalize_first_ascii(details.objective_type)
+            } else {
+                "Reading"
+            }
+            let reading = "$label: $formatted on ${details.host}. Target: ${details.target}."
+            if !duration.is_empty() {
+                reading.push(" Off target for $duration.")
+            }
+            parts.push(reading)
+        }
+    }
+    if !details.experience.is_empty() {
+        let threatens = "This threatens: ${details.experience}"
+        if !details.part_of.is_empty() {
+            threatens.push("\nPart of: ${details.part_of}")
+        }
+        parts.push(threatens)
+    }
+    if !details.query.is_empty() {
+        parts.push("Check it yourself: ${details.query}")
+    }
+    if !details.runbook.is_empty() {
+        parts.push("For this problem: ${details.runbook}")
+    }
+    std.text.join(parts, "\n")
+}
