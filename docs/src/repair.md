@@ -14,6 +14,8 @@ flowchart TB
   summary["Summary posted to repairs channel"]
   escalate["escalate, for direct reports"]
   protocol["Approved package-conflict protocol"]
+  units["Listed build and upgrade units"]
+  retry["Retry service, starting the listed units in order"]
   recovery["Recovery: alert gone, host reporting steadily"]
   probeObj["Probe objective declared in a need"]
   probeRun["Probe runner, on its own timer"]
@@ -28,6 +30,9 @@ flowchart TB
   protocol -->|"repairs only a package conflict through"| agent
   protocol -->|"asks, when the cause is unclear or a repair or retry fails, through"| board
   protocol -->|"finishes by leaving a handoff for a later answer back in"| queue
+  units -->|"when one fails, starts the protocol through"| escalate
+  protocol -->|"starts, to rerun the listed units in order and stop at the first failure"| retry
+  retry -->|"starts each listed unit in turn"| units
   agent -->|"posts its summary to"| summary
   agent -->|"asks through"| board
   board -->|"carries the question to"| person
@@ -50,7 +55,7 @@ flowchart TB
 
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
-| Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, the direct command, and the approved-protocol set | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
+| Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, the direct command, the approved-protocol set, and the wiring from listed units to the protocol and its retry service | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
 | Escalation scripts | Checker, session runner, direct reports, and shared message building | [nix/escalate/](../../nix/escalate/) |
 | Package-conflict protocol | Blood workflow with diagnosis and repair prompts and recorded scenarios; replay asks the real diagnosing agent about them | [nix/protocols/](../../nix/protocols/) |
 | Skill | How an agent works one repair session to a verified fix | [skills/kintsugi-repair/](../../skills/kintsugi-repair/) |
@@ -132,15 +137,19 @@ Other software can report a problem without Prometheus, in a fresh session of it
 
 ## Package-conflict protocol
 
-A failed overnight build or upgrade can follow a tested workflow instead of the ordinary agent.
+When a listed build or upgrade unit fails, an approved workflow takes over from the ordinary agent.
 
-- **What goes in:** the direct report, host evidence, and readings of whether builds are healthy, running, or failed, one a minute while running.
-- **What comes out:** nothing changed when healthy, reboot-required, or service-degraded; a retry for a transient failure; for a package conflict, a repair whose merge upstream confirms before any retry.
+- **What goes in:** the failing unit, its logs with other machine errors, the listed units' states, and whether the repository's newest upstream contains the repair.
+- **What comes out:** nothing changed when healthy, reboot-required, or service-degraded; a retry for a transient failure; for a package conflict, a repair confirmed merged upstream before any retry.
 - **What comes out, otherwise:** a question to the person when the cause is unclear, the repair is blocked, or the retry fails or does not finish.
+- A repair counts as merged when the newest upstream contains it and the revision before the repair did not, so a stale merge is asked about, not retried.
 - A package conflict is an evaluating or building failure caused by the configuration. Once every system has built, a service needing another version is service-degraded, never a conflict to repair.
-- **Who uses it:** only direct reports naming it, on a host whose approved version matches the protocol version; alerts and ordinary reports never reach it.
-- **What it relies on:** host-supplied diagnose, evidence, status, head, contains, and retry commands, and an agent command for the repair.
-- **What you can change:** approval, by setting the approved version after replay passes; the diagnosing agent gets no tools and no session.
+- **Who uses it:** the listed units when one fails, and direct reports naming it, on a host whose approved version matches; alerts and ordinary reports never reach it.
+- **What it relies on:** the host stating facts only — the threatened need, the units, the repository, and optionally branch and instructions — plus a diagnosing program and an agent command.
+- Kintsugi itself reads the units' states and logs, fetches and checks the repository with Git, and retries through one service only its own user may start.
+- **What you can change:** the facts above, including the unit order a retry follows, and approval, by setting the approved version after replay passes.
+- The diagnosing program gets no tools and no session, so it only answers.
+- An unapproved protocol leaves a failed unit to the ordinary agent, pointed at its logs and the retry service.
 - The version hashes the protocol's code, prompts, scenarios, and Blood version, not the host's diagnosing model.
 - When it finishes, the quiet task closes and a handoff remains, so a later answer reaches the ordinary agent with what happened.
 
