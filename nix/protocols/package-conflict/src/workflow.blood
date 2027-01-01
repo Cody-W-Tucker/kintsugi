@@ -1,6 +1,5 @@
 namespace package_conflict
 
-/// What the agent may conclude from the evidence. Anything it says outside this list is `Unclear`.
 @derive(Copy, Eq, Show)
 pub enum Diagnosis {
     PackageConflict
@@ -10,7 +9,6 @@ pub enum Diagnosis {
     Unclear
 }
 
-/// What the system does about a diagnosis.
 @derive(Copy, Eq, Show)
 pub enum Response {
     Repair
@@ -19,58 +17,52 @@ pub enum Response {
     Ask
 }
 
-/// Whether the builds and upgrades this protocol repairs are in order.
 @derive(Copy, Eq, Show)
-pub enum Status {
+pub enum BuildStatus {
     Healthy
     Running
     Failed
 }
 
-/// How the agent fixed a conflict. Removing what broke is not among them.
 @derive(Copy, Eq, Show)
-pub enum Fix {
+pub enum AllowedFix {
     Adapted
     NewerUpstream
     Workaround
     Unchanged
 }
 
-/// What the agent reported after its repair turn.
-pub enum Repair {
-    Merged { fix: Fix, revision: str }
+pub enum RepairReport {
+    Merged { fix: AllowedFix, revision: str }
     Blocked { reason: str }
 }
 
-/// The protocol could not continue; nothing after this point was attempted.
+@derive(Copy, Eq, Show)
+pub enum Trigger {
+    FailedBuild
+    FailedUpdate
+}
+
 pub struct Trouble {
     pub message: str,
 }
 
-/// Everything the protocol may do. The workflow reaches the machine and the agent only through this.
 pub service Desk {
-    fn status() -> Status fails { Trouble };
-    fn retry_status() -> Status fails { Trouble };
+    fn build_status() -> BuildStatus fails { Trouble };
+    fn retry_status() -> BuildStatus fails { Trouble };
     fn evidence() -> str fails { Trouble };
     fn diagnose(evidence: str, report: str) -> str fails { Trouble };
-    /// What this system does about `diagnosis`.
-    fn response(diagnosis: Diagnosis) -> Response fails { Trouble };
+    fn response_for(diagnosis: Diagnosis) -> Response fails { Trouble };
     fn repair(evidence: str, report: str) -> str fails { Trouble };
-    /// The revision the next build would use.
-    fn head() -> str fails { Trouble };
-    /// Whether `head` contains `revision`.
-    fn contains(revision: str, head: str) -> bool fails { Trouble };
-    /// Whether the merge `revision` added a workaround entry with a review date.
-    fn dates_workaround(revision: str) -> bool fails { Trouble };
-    /// Builds and upgrades again from the newest upstream revision.
-    fn retry() fails { Trouble };
+    fn upstream_head_revision() -> str fails { Trouble };
+    fn revision_in_history(revision: str, head: str) -> bool fails { Trouble };
+    fn adds_dated_workaround(revision: str) -> bool fails { Trouble };
+    fn start_retry() fails { Trouble };
     fn ask(title: str, details: str) fails { Trouble };
     fn pause();
-    /// How many pauses to wait for running units.
-    fn patience() -> u64 fails { Trouble };
+    fn max_wait_pauses() -> u64 fails { Trouble };
 }
 
-/// The name an agent and a scenario use for a diagnosis.
 pub fn diagnosis_name(diagnosis: Diagnosis) -> str {
     match diagnosis {
         .PackageConflict => "package-conflict",
@@ -81,8 +73,7 @@ pub fn diagnosis_name(diagnosis: Diagnosis) -> str {
     }
 }
 
-/// The text after `label` on the reply's last line, or `.None` when that line is something else.
-priv fn answer(reply: str, label: str) -> Option<str> {
+priv fn labeled_last_line(reply: str, label: str) -> Option<str> {
     let last = ""
     for line in reply.lines() {
         let plain = line.replace("`", "").replace("*", "").trim()
@@ -97,9 +88,8 @@ priv fn answer(reply: str, label: str) -> Option<str> {
     }
 }
 
-/// Reads the agent's diagnosis. A missing or unknown one is `Unclear`.
 pub fn parse_diagnosis(reply: str) -> Diagnosis {
-    match answer(reply, "DIAGNOSIS:") ?? "" {
+    match labeled_last_line(reply, "DIAGNOSIS:") ?? "" {
         "package-conflict" => .PackageConflict,
         "transient" => .Transient,
         "reboot-required" => .RebootRequired,
@@ -108,8 +98,7 @@ pub fn parse_diagnosis(reply: str) -> Diagnosis {
     }
 }
 
-/// Whether `revision` is a full lowercase Git commit id.
-pub fn is_revision(revision: str) -> bool {
+pub fn is_full_commit_hash(revision: str) -> bool {
     if revision.len() != 40 {
         return false
     }
@@ -122,7 +111,7 @@ pub fn is_revision(revision: str) -> bool {
     true
 }
 
-priv fn parse_fix(name: str) -> Option<Fix> {
+priv fn parse_allowed_fix(name: str) -> Option<AllowedFix> {
     match name {
         "adapted" => .Some(.Adapted),
         "newer-upstream" => .Some(.NewerUpstream),
@@ -132,26 +121,25 @@ priv fn parse_fix(name: str) -> Option<Fix> {
     }
 }
 
-/// Reads the agent's repair report. Without a known fix and a full revision the repair counts as blocked.
-pub fn parse_repair(reply: str) -> Repair {
-    if answer(reply, "MERGED:") is .Some(said) {
+pub fn parse_repair_report(reply: str) -> RepairReport {
+    if labeled_last_line(reply, "MERGED:") is .Some(said) {
         let words = said.split(" ")
-        if words.len() == 2 && is_revision(words[1]) {
-            if parse_fix(words[0]) is .Some(fix) {
+        if words.len() == 2 && is_full_commit_hash(words[1]) {
+            if parse_allowed_fix(words[0]) is .Some(fix) {
                 return .Merged { fix, revision: words[1].clone() }
             }
         }
         return .Blocked { reason: "The agent reported a merge without a known fix and a full revision: $said" }
     }
-    if answer(reply, "BLOCKED:") is .Some(reason) {
+    if labeled_last_line(reply, "BLOCKED:") is .Some(reason) {
         return .Blocked { reason: reason.clone() }
     }
     .Blocked { reason: "The agent ended without saying whether its repair was merged." }
 }
 
-priv fn settle() -> Status needs { Desk } fails { Trouble } {
-    for _ in 0..Desk.patience()? {
-        let status = Desk.status()?
+priv fn wait_for_units_to_settle() -> BuildStatus needs { Desk } fails { Trouble } {
+    for _ in 0..Desk.max_wait_pauses()? {
+        let status = Desk.build_status()?
         if status != .Running {
             return status
         }
@@ -160,10 +148,10 @@ priv fn settle() -> Status needs { Desk } fails { Trouble } {
     .Running
 }
 
-priv fn settle_retry() -> Status needs { Desk } fails { Trouble } {
-    for _ in 0..Desk.patience()? {
+priv fn wait_for_retry_to_settle() -> BuildStatus needs { Desk } fails { Trouble } {
+    for _ in 0..Desk.max_wait_pauses()? {
         let retry = Desk.retry_status()?
-        let status = Desk.status()?
+        let status = Desk.build_status()?
         if retry == .Running || status == .Running {
             Desk.pause()
         } else if retry == .Failed || status == .Failed {
@@ -183,18 +171,18 @@ priv fn hand_over(reason: str, details: str) -> str needs { Desk } fails { Troub
     "I asked the person what to do. $reason"
 }
 
-priv fn upstream_head() -> str needs { Desk } fails { Trouble } {
-    let head = Desk.head()?
-    if !is_revision(head) {
+priv fn verified_upstream_head() -> str needs { Desk } fails { Trouble } {
+    let head = Desk.upstream_head_revision()?
+    if !is_full_commit_hash(head) {
         fail Trouble { message: "the upstream revision is not a full commit id: $head" }
     }
     head
 }
 
-priv fn retry(done: str) -> str needs { Desk } fails { Trouble } {
-    Desk.retry()?
+priv fn retry_build(done: str) -> str needs { Desk } fails { Trouble } {
+    Desk.start_retry()?
     Desk.pause()
-    match settle_retry()? {
+    match wait_for_retry_to_settle()? {
         .Healthy => "$done The retry succeeded.",
         .Failed => hand_over("The retry failed.", "$done The retry failed again.")?,
         .Running => hand_over("The retry did not finish in time.", "$done The retry is still running.")?,
@@ -202,34 +190,32 @@ priv fn retry(done: str) -> str needs { Desk } fails { Trouble } {
 }
 
 priv fn repair_conflict(evidence: str, report: str, fixed: str) -> str needs { Desk } fails { Trouble } {
-    let before = upstream_head()?
+    let before = verified_upstream_head()?
     let reply = Desk.repair(evidence, report)?
-    match parse_repair(reply) {
+    match parse_repair_report(reply) {
         .Blocked { reason } => hand_over("The agent could not finish the repair.", "$reason\n\n$reply")?,
         .Merged { fix, revision } => {
-            if Desk.contains(revision, before)? {
+            if Desk.revision_in_history(revision, before)? {
                 return hand_over("The agent reported a merge that upstream already had.", reply)?
             }
-            let after = upstream_head()?
-            if !Desk.contains(revision, after)? {
+            let after = verified_upstream_head()?
+            if !Desk.revision_in_history(revision, after)? {
                 return hand_over("The merged repair is not upstream.", "Reported: $revision\nUpstream: $after\n\n$reply")?
             }
-            if fix == .Workaround && !Desk.dates_workaround(revision)? {
+            if fix == .Workaround && !Desk.adds_dated_workaround(revision)? {
                 return hand_over("The agent merged a workaround without a dated entry, so nothing will say when to remove it.", reply)?
             }
-            let outcome = retry(fixed)?
+            let outcome = retry_build(fixed)?
             "$outcome\n\n$reply"
         },
     }
 }
 
-/// Runs the protocol once for `report` and returns what happened, for the person to read.
-/// `updating` says an update failed before it was merged. Its agent finishes it whatever the cause, because what it builds on is not in use yet.
-pub fn run(report: str, updating: bool) -> str needs { Desk } fails { Trouble } {
-    if updating {
+pub fn run(report: str, trigger: Trigger) -> str needs { Desk } fails { Trouble } {
+    if trigger == .FailedUpdate {
         return repair_conflict(Desk.evidence()?, report, "The update was finished and merged.")?
     }
-    match settle()? {
+    match wait_for_units_to_settle()? {
         .Healthy => return "The builds and upgrades are in order again. Nothing was changed.",
         .Running => return hand_over("The build has not finished.", report)?,
         .Failed => {},
@@ -238,9 +224,9 @@ pub fn run(report: str, updating: bool) -> str needs { Desk } fails { Trouble } 
     let reply = Desk.diagnose(evidence, report)?
     let diagnosis = parse_diagnosis(reply)
     let cause = diagnosis_name(diagnosis)
-    match Desk.response(diagnosis)? {
+    match Desk.response_for(diagnosis)? {
         .Repair => repair_conflict(evidence, report, "The cause was $cause. It was fixed and merged.")?,
-        .Retry => retry("The cause was $cause, so nothing was changed before trying again.")?,
+        .Retry => retry_build("The cause was $cause, so nothing was changed before trying again.")?,
         .Leave => "The cause was $cause, which is left alone here. Nothing was changed.\n\n$reply",
         .Ask => hand_over("The cause is $cause.", reply)?,
     }

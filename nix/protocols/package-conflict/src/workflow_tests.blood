@@ -4,33 +4,31 @@ const OLD: str = "1111111111111111111111111111111111111111"
 const NEW: str = "2222222222222222222222222222222222222222"
 const THIRD: str = "3333333333333333333333333333333333333333"
 
-/// What the scripted agent and machine answer. The last status repeats.
-pub struct Script {
+pub struct ScriptedDesk {
     diagnosis: str = "DIAGNOSIS: package-conflict"
     repair: str = "MERGED: adapted 2222222222222222222222222222222222222222"
-    statuses: Vec<package_conflict.Status>
-    retry_statuses: Vec<package_conflict.Status> = [.Healthy]
-    heads: Vec<str> = ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"]
+    statuses_repeating_last: Vec<package_conflict.BuildStatus>
+    retry_statuses_repeating_last: Vec<package_conflict.BuildStatus> = [.Healthy]
+    heads_repeating_last: Vec<str> = ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"]
     contained: Vec<str> = []
-    updating: bool = false
+    trigger: package_conflict.Trigger = .FailedBuild
     dated: bool = true
     response: Option<package_conflict.Response> = .None
 }
 
 priv struct State {
-    script: Script
+    script: ScriptedDesk
     calls: Vec<str>
     readings: u64 = 0
     retry_readings: u64 = 0
     heads_read: u64 = 0
 }
 
-/// The operations that reached the agent, the system or the person, in order.
-service Journal {
+service CallLog {
     fn calls() -> str;
 }
 
-priv fn begin(move script: Script) -> std.sync.Shared<std.sync.Mutex<State>> {
+priv fn begin(move script: ScriptedDesk) -> std.sync.Shared<std.sync.Mutex<State>> {
     std.sync.Shared.new_mutex<State>(State { script: move script, calls: [] })
 }
 
@@ -40,23 +38,23 @@ priv fn note(state: std.sync.Shared<std.sync.Mutex<State>>, call: str) {
     })
 }
 
-layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
+layer CallLog.Scripted(move script: ScriptedDesk): package_conflict.Desk, CallLog {
     let state: std.sync.Shared<std.sync.Mutex<State>> =
         begin(move script)
-    fn status() -> package_conflict.Status {
-        std.sync.Shared.with_mutex<State, package_conflict.Status>(state, |mut st: State| -> package_conflict.Status {
-            let last = st.script.statuses.len() - 1
+    fn build_status() -> package_conflict.BuildStatus {
+        std.sync.Shared.with_mutex<State, package_conflict.BuildStatus>(state, |mut st: State| -> package_conflict.BuildStatus {
+            let last = st.script.statuses_repeating_last.len() - 1
             let at = if st.readings < last { st.readings } else { last }
             st.readings += 1
-            st.script.statuses[at]
+            st.script.statuses_repeating_last[at]
         })
     }
-    fn retry_status() -> package_conflict.Status {
-        std.sync.Shared.with_mutex<State, package_conflict.Status>(state, |mut st: State| -> package_conflict.Status {
-            let last = st.script.retry_statuses.len() - 1
+    fn retry_status() -> package_conflict.BuildStatus {
+        std.sync.Shared.with_mutex<State, package_conflict.BuildStatus>(state, |mut st: State| -> package_conflict.BuildStatus {
+            let last = st.script.retry_statuses_repeating_last.len() - 1
             let at = if st.retry_readings < last { st.retry_readings } else { last }
             st.retry_readings += 1
-            st.script.retry_statuses[at]
+            st.script.retry_statuses_repeating_last[at]
         })
     }
     fn evidence() -> str { "log" }
@@ -64,7 +62,7 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
         note(state, "diagnose")
         std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { st.script.diagnosis.clone() })
     }
-    fn response(diagnosis: package_conflict.Diagnosis) -> package_conflict.Response {
+    fn response_for(diagnosis: package_conflict.Diagnosis) -> package_conflict.Response {
         let chosen = std.sync.Shared.with_mutex<State, Option<package_conflict.Response>>(state, |mut st: State| -> Option<package_conflict.Response> { st.script.response })
         chosen ?? match diagnosis {
             .PackageConflict => .Repair,
@@ -78,15 +76,15 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
         note(state, "repair")
         std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { st.script.repair.clone() })
     }
-    fn head() -> str {
+    fn upstream_head_revision() -> str {
         std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str {
-            let last = st.script.heads.len() - 1
+            let last = st.script.heads_repeating_last.len() - 1
             let at = if st.heads_read < last { st.heads_read } else { last }
             st.heads_read += 1
-            st.script.heads[at].clone()
+            st.script.heads_repeating_last[at].clone()
         })
     }
-    fn contains(revision: str, head: str) -> bool {
+    fn revision_in_history(revision: str, head: str) -> bool {
         if revision == head {
             return true
         }
@@ -101,92 +99,91 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
         }
         false
     }
-    fn dates_workaround(_revision: str) -> bool {
+    fn adds_dated_workaround(_revision: str) -> bool {
         std.sync.Shared.with_mutex<State, bool>(state, |mut st: State| -> bool { st.script.dated })
     }
-    fn retry() { note(state, "retry") }
+    fn start_retry() { note(state, "retry") }
     fn ask(title: str, _details: str) { note(state, "ask $title") }
     fn pause() {}
-    fn patience() -> u64 { 5 }
+    fn max_wait_pauses() -> u64 { 5 }
     fn calls() -> str {
         std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { std.text.join(st.calls, ", ") })
     }
 }
 
-/// Runs the protocol against `script` and returns the operations it performed.
-priv fn performed(move script: Script) -> str fails { package_conflict.Trouble } {
-    let updating = script.updating
-    provide { Journal.Scripted(move script) } {
-        package_conflict.run("The overnight build failed.", updating)?
-        Journal.calls()
+priv fn recorded_calls_for(move script: ScriptedDesk) -> str fails { package_conflict.Trouble } {
+    let trigger = script.trigger
+    provide { CallLog.Scripted(move script) } {
+        package_conflict.run("The overnight build failed.", trigger)?
+        CallLog.calls()
     }
 }
 
 test "a merged repair is retried" {
-    assert performed(Script { statuses: [.Failed, .Running, .Healthy] })? == "diagnose, repair, retry"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed, .Running, .Healthy] })? == "diagnose, repair, retry"
 }
 
 test "a failed retry goes to the person instead of another repair" {
-    assert performed(Script { statuses: [.Failed] })? == "diagnose, repair, retry, ask The package repair needs you: The retry failed."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed] })? == "diagnose, repair, retry, ask The package repair needs you: The retry failed."
 }
 
 test "a retry that never ends goes to the person" {
-    assert performed(Script { statuses: [.Failed, .Running] })? == "diagnose, repair, retry, ask The package repair needs you: The retry did not finish in time."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed, .Running] })? == "diagnose, repair, retry, ask The package repair needs you: The retry did not finish in time."
 }
 
 test "a recovered system starts no agent" {
-    assert performed(Script { statuses: [.Running, .Healthy] })? == ""
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Running, .Healthy] })? == ""
 }
 
 test "reboots and unwell services are left to their owners" {
-    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: reboot-required" })? == "diagnose"
-    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: service-degraded" })? == "diagnose"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], diagnosis: "DIAGNOSIS: reboot-required" })? == "diagnose"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], diagnosis: "DIAGNOSIS: service-degraded" })? == "diagnose"
 }
 
 test "a temporary failure is retried without a repair" {
-    assert performed(Script { statuses: [.Failed, .Healthy], diagnosis: "DIAGNOSIS: transient" })? == "diagnose, retry"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed, .Healthy], diagnosis: "DIAGNOSIS: transient" })? == "diagnose, retry"
 }
 
 test "an unclear or invented diagnosis goes to the person" {
     let asked = "diagnose, ask The package repair needs you: The cause is unclear."
-    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: unclear" })? == asked
-    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: replace-the-bootloader" })? == asked
-    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: package-conflict\nActually, I am not sure." })? == asked
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], diagnosis: "DIAGNOSIS: unclear" })? == asked
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], diagnosis: "DIAGNOSIS: replace-the-bootloader" })? == asked
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], diagnosis: "DIAGNOSIS: package-conflict\nActually, I am not sure." })? == asked
 }
 
 test "a blocked repair is never retried" {
     let asked = "diagnose, repair, ask The package repair needs you: The agent could not finish the repair."
-    assert performed(Script { statuses: [.Failed], repair: "BLOCKED: needs a decision" })? == asked
-    assert performed(Script { statuses: [.Failed], repair: "MERGED: adapted 2222222" })? == asked
-    assert performed(Script { statuses: [.Failed], repair: "All done!" })? == asked
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], repair: "BLOCKED: needs a decision" })? == asked
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], repair: "MERGED: adapted 2222222" })? == asked
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], repair: "All done!" })? == asked
 }
 
 test "a merge contained in a newer upstream is retried" {
-    assert performed(Script { statuses: [.Failed, .Running, .Healthy], heads: [OLD, THIRD], contained: ["$NEW $THIRD"] })? == "diagnose, repair, retry"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed, .Running, .Healthy], heads_repeating_last: [OLD, THIRD], contained: ["$NEW $THIRD"] })? == "diagnose, repair, retry"
 }
 
 test "a merge upstream already had is never retried" {
-    assert performed(Script { statuses: [.Failed], heads: [OLD], repair: "MERGED: adapted $THIRD", contained: ["$THIRD $OLD"] })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], heads_repeating_last: [OLD], repair: "MERGED: adapted $THIRD", contained: ["$THIRD $OLD"] })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
 }
 
 test "a merge upstream does not confirm is never retried" {
-    assert performed(Script { statuses: [.Failed], heads: [OLD] , repair: "MERGED: adapted $OLD" })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
-    assert performed(Script { statuses: [.Failed], heads: [OLD] })? == "diagnose, repair, ask The package repair needs you: The merged repair is not upstream."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], heads_repeating_last: [OLD], repair: "MERGED: adapted $OLD" })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], heads_repeating_last: [OLD] })? == "diagnose, repair, ask The package repair needs you: The merged repair is not upstream."
 }
 
 test "a malformed upstream revision stops the protocol" {
-    let stopped = performed(Script { statuses: [.Failed], heads: ["main"] }) catch {
+    let stopped = recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], heads_repeating_last: ["main"] }) catch {
         package_conflict.Trouble { message } => message,
     }
     assert stopped == "the upstream revision is not a full commit id: main"
 }
 
 test "a stale failed retry leaves a healthy system alone" {
-    assert performed(Script { statuses: [.Healthy], retry_statuses: [.Failed] })? == ""
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Healthy], retry_statuses_repeating_last: [.Failed] })? == ""
 }
 
 test "a failed retry unit fails the retry even when watched units recovered" {
-    assert performed(Script { statuses: [.Failed, .Healthy], retry_statuses: [.Failed], diagnosis: "DIAGNOSIS: transient" })? == "diagnose, retry, ask The package repair needs you: The retry failed."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed, .Healthy], retry_statuses_repeating_last: [.Failed], diagnosis: "DIAGNOSIS: transient" })? == "diagnose, retry, ask The package repair needs you: The retry failed."
 }
 
 test "a diagnosis may be formatted" {
@@ -194,28 +191,28 @@ test "a diagnosis may be formatted" {
 }
 
 test "a failed update is finished without a diagnosis, then built" {
-    assert performed(Script { statuses: [.Healthy], updating: true })? == "repair, retry"
-    assert performed(Script { statuses: [.Healthy], updating: true, repair: "MERGED: unchanged $NEW" })? == "repair, retry"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Healthy], trigger: .FailedUpdate })? == "repair, retry"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Healthy], trigger: .FailedUpdate, repair: "MERGED: unchanged $NEW" })? == "repair, retry"
 }
 
 test "a blocked update goes to the person" {
-    assert performed(Script { statuses: [.Healthy], updating: true, repair: "BLOCKED: only removing it would work" })? == "repair, ask The package repair needs you: The agent could not finish the repair."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Healthy], trigger: .FailedUpdate, repair: "BLOCKED: only removing it would work" })? == "repair, ask The package repair needs you: The agent could not finish the repair."
 }
 
 test "a merge that names no allowed fix goes to the person" {
     let asked = "diagnose, repair, ask The package repair needs you: The agent could not finish the repair."
-    assert performed(Script { statuses: [.Failed], repair: "MERGED: removed $NEW" })? == asked
-    assert performed(Script { statuses: [.Failed], repair: "MERGED: $NEW" })? == asked
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], repair: "MERGED: removed $NEW" })? == asked
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], repair: "MERGED: $NEW" })? == asked
 }
 
 test "a workaround needs a dated entry" {
     let repair = "MERGED: workaround $NEW"
-    assert performed(Script { statuses: [.Failed, .Healthy], repair: repair.clone() })? == "diagnose, repair, retry"
-    assert performed(Script { statuses: [.Failed], repair, dated: false })? == "diagnose, repair, ask The package repair needs you: The agent merged a workaround without a dated entry, so nothing will say when to remove it."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed, .Healthy], repair: repair.clone() })? == "diagnose, repair, retry"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], repair, dated: false })? == "diagnose, repair, ask The package repair needs you: The agent merged a workaround without a dated entry, so nothing will say when to remove it."
 }
 
 test "a system can answer a cause in its own way" {
-    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: transient", response: .Some(.Leave) })? == "diagnose"
-    assert performed(Script { statuses: [.Failed], response: .Some(.Ask) })? == "diagnose, ask The package repair needs you: The cause is package-conflict."
-    assert performed(Script { statuses: [.Failed, .Healthy], diagnosis: "DIAGNOSIS: service-degraded", response: .Some(.Repair) })? == "diagnose, repair, retry"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], diagnosis: "DIAGNOSIS: transient", response: .Some(.Leave) })? == "diagnose"
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], response: .Some(.Ask) })? == "diagnose, ask The package repair needs you: The cause is package-conflict."
+    assert recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed, .Healthy], diagnosis: "DIAGNOSIS: service-degraded", response: .Some(.Repair) })? == "diagnose, repair, retry"
 }
