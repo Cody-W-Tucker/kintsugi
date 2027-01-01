@@ -46,12 +46,32 @@ start asked "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" unclear
 running=$!
 until_posted "I asked the person"
 [ ! -e "$STUBS/agent.in" ] || fail "an unclear cause started the repair agent"
+sessions_before=$(find state-asked/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)
+./escalate-asked --protocol package-conflict updates "The retry failed too." "" 2>skipped-asked
+grep -q "still open" skipped-asked || fail "a report beside an open question did not say why it was skipped"
+[ "$(find state-asked/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)" = "$sessions_before" ] || fail "a report beside an open question started another session"
 echo '{"id":2,"title":"What now?","state":"closed","closed_reason":"answered","answer":"Free some space","quiet":false}' >"$STUBS/answers"
 until_posted "The agent took over"
 kill "$running"
 for expected in "The overnight build failed." "What happened so far:" "Free some space" "HOST INSTRUCTIONS"; do
   grep -qF "$expected" "$STUBS/agent.in" || fail "the answering agent was not told: $expected"
 done
+./escalate-asked --protocol package-conflict updates "The overnight build failed." "Fix it carefully."
+[ "$(find state-asked/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)" = $((sessions_before + 1)) ] || fail "an answered question kept suppressing reports"
+
+start dismissed "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" unclear
+./sessions-dismissed &
+running=$!
+until_posted "I asked the person"
+sessions_before=$(find state-dismissed/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)
+./escalate-dismissed --protocol package-conflict updates "The retry failed too." "" 2>skipped-dismissed
+grep -q "still open" skipped-dismissed || fail "a report beside an open question was not skipped"
+[ "$(find state-dismissed/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)" = "$sessions_before" ] || fail "a report beside an open question started another session"
+echo '{"id":2,"title":"What now?","state":"closed","closed_reason":"dismissed","answer":null,"quiet":false}' >"$STUBS/answers"
+until_posted "The agent took over"
+kill "$running"
+./escalate-dismissed --protocol package-conflict updates "The overnight build failed." "Fix it carefully."
+[ "$(find state-dismissed/repair-sessions -mindepth 1 -maxdepth 1 -type d | wc -l)" = $((sessions_before + 1)) ] || fail "a dismissed question kept suppressing reports"
 
 start outdated "$OUTDATED_ESCALATE" "$OUTDATED_SESSIONS" reboot-required
 ./sessions-outdated &

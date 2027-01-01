@@ -43,6 +43,16 @@ if [ -n "$protocol" ] && grep -qxF -- "$protocol" "$REPAIR_DIR"/ses_kintsugi_*/p
   echo "escalate: the protocol $protocol is already running and reports this failure itself" >&2
   exit 0
 fi
+if [ -n "$protocol" ]; then
+  for handoff in "$REPAIR_DIR"/ses_kintsugi_*/handoff; do
+    [ -e "$handoff" ] || continue
+    waiting=$(basename -- "$(dirname -- "$handoff")")
+    if tasks=$(notify_as "$waiting" asked 2>/dev/null) && [ -n "$(jq -c 'select(.state == "open" and (.quiet | not))' <<<"$tasks" 2>/dev/null)" ]; then
+      echo "escalate: the protocol $protocol already asked the person and that question is still open, so this report is skipped" >&2
+      exit 0
+    fi
+  done
+fi
 session=$(new_session)
 title=${summary%%. *}
 task=$(notify_as "$session" ask --quiet "${title:0:180}" <<<"$base"$'\n\n'"An agent is working on this and closes it once it is fixed.") || true

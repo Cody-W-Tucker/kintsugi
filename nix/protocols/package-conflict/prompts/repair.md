@@ -14,7 +14,7 @@ Do not ask the person anything yourself. If the repair needs their decision or g
 
 End with a few plain sentences: what broke, what you changed and how it was checked. Then end with exactly one line, with nothing after it:
 
-MERGED: <full 40-character commit id of the upstream default branch that contains your merge>
+MERGED: <full 40-character commit id of the merge itself>
 
 or, when nothing was merged:
 

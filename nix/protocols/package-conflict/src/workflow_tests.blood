@@ -2,6 +2,7 @@ namespace package_conflict.tests
 
 const OLD: str = "1111111111111111111111111111111111111111"
 const NEW: str = "2222222222222222222222222222222222222222"
+const THIRD: str = "3333333333333333333333333333333333333333"
 
 /// What the scripted agent and machine answer. The last status repeats.
 pub struct Script {
@@ -9,6 +10,7 @@ pub struct Script {
     repair: str = "MERGED: 2222222222222222222222222222222222222222"
     statuses: Vec<package_conflict.Status>
     heads: Vec<str> = ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"]
+    contained: Vec<str> = []
 }
 
 priv struct State {
@@ -60,6 +62,18 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
             st.heads_read += 1
             st.script.heads[at].clone()
         })
+    }
+    fn contains(revision: str, head: str) -> bool {
+        let pair = "$revision $head"
+        let entries = std.sync.Shared.with_mutex<State, Vec<str>>(state, |mut st: State| -> Vec<str> {
+            st.script.contained.clone()
+        })
+        for entry in entries {
+            if entry == pair {
+                return true
+            }
+        }
+        false
     }
     fn retry(revision: str) { note(state, "retry $revision") }
     fn ask(title: str, _details: str) { note(state, "ask $title") }
@@ -114,6 +128,14 @@ test "a blocked repair is never retried" {
     assert performed(Script { statuses: [.Failed], repair: "BLOCKED: needs a decision" })? == asked
     assert performed(Script { statuses: [.Failed], repair: "MERGED: 2222222" })? == asked
     assert performed(Script { statuses: [.Failed], repair: "All done!" })? == asked
+}
+
+test "a merge contained in a newer upstream is retried at upstream" {
+    assert performed(Script { statuses: [.Failed, .Running, .Healthy], heads: [OLD, NEW, THIRD], contained: ["$NEW $THIRD"] })? == "diagnose, repair, retry $THIRD"
+}
+
+test "a merge upstream already had is never retried" {
+    assert performed(Script { statuses: [.Failed], heads: [OLD], repair: "MERGED: $THIRD", contained: ["$THIRD $OLD"] })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
 }
 
 test "a merge upstream does not confirm is never retried" {

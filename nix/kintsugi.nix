@@ -374,6 +374,7 @@ let
       EVIDENCE_COMMAND = packageConflict.evidence;
       STATUS_COMMAND = packageConflict.status;
       HEAD_COMMAND = packageConflict.head;
+      CONTAINS_COMMAND = packageConflict.contains;
       RETRY_COMMAND = packageConflict.retry;
     };
     text = ''
@@ -486,6 +487,7 @@ in
             evidence = commandOption "Program that prints the logs of the failed build or upgrade.";
             status = commandOption "Program that prints `healthy`, `running` or `failed` for the builds and upgrades together.";
             head = commandOption "Program that prints the full commit id the next build would use.";
+            contains = commandOption "Program that prints `yes` when its first argument, a revision, is contained in its second argument, the upstream revision, and `no` otherwise.";
             retry = commandOption "Program that requests a new build and upgrade of the commit id in its first argument, without waiting for it.";
           };
         }

@@ -37,6 +37,8 @@ pub service Desk {
     fn repair(evidence: str, report: str) -> str fails { Trouble };
     /// The revision the next build would use.
     fn head() -> str fails { Trouble };
+    /// Whether `head` contains `revision`.
+    fn contains(revision: str, head: str) -> bool fails { Trouble };
     fn retry(revision: str) fails { Trouble };
     fn ask(title: str, details: str) fails { Trouble };
     fn pause();
@@ -154,13 +156,19 @@ priv fn repair_conflict(evidence: str, report: str) -> str needs { Desk } fails 
     match parse_repair(reply) {
         .Blocked { reason } => hand_over("The agent could not finish the repair.", "$reason\n\n$reply")?,
         .Merged { revision } => {
-            let after = upstream_head()?
             if revision == before {
                 hand_over("The agent reported a merge, but upstream did not change.", reply)?
-            } else if revision != after {
-                hand_over("The merged repair is not the current upstream revision.", "Reported: $revision\nUpstream: $after\n\n$reply")?
+            } else if Desk.contains(revision.clone(), before.clone())? {
+                hand_over("The agent reported a merge that upstream already had.", reply)?
             } else {
-                retry(revision, "The package conflict was fixed and merged.")?
+                let after = upstream_head()?
+                if revision == after {
+                    retry(revision.clone(), "The package conflict was fixed and merged.")?
+                } else if Desk.contains(revision.clone(), after.clone())? {
+                    retry(after.clone(), "The package conflict was fixed and merged.")?
+                } else {
+                    hand_over("The merged repair is not the current upstream revision.", "Reported: $revision\nUpstream: $after\n\n$reply")?
+                }
             }
         },
     }

@@ -26,6 +26,7 @@ let
                 evidence = "${stub "evidence"}";
                 status = "${stub "status"}";
                 head = "${stub "head"}";
+                contains = "${stub "contains"}";
                 retry = "${stub "retry"}";
               };
             };

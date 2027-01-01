@@ -131,13 +131,20 @@ pub layer Live(move session: str): package_conflict.Desk needs {
     fn head() -> str fails { package_conflict.Trouble } {
         succeed("HEAD_COMMAND", [], "", 300)?
     }
+    fn contains(revision: str, head: str) -> bool fails { package_conflict.Trouble } {
+        let word = succeed("CONTAINS_COMMAND", [revision.clone(), head.clone()], "", 300)?
+        match word {
+            "yes" => true,
+            "no" => false,
+            _ => fail trouble("CONTAINS_COMMAND printed neither yes nor no: $word"),
+        }
+    }
     fn retry(revision: str) fails { package_conflict.Trouble } {
         let _ = succeed("RETRY_COMMAND", [revision.clone()], "", 300)?
     }
     fn ask(title: str, details: str) fails { package_conflict.Trouble } {
         let done = finish("NOTIFY_COMMAND", ["ask", title.clone()], details, 300)?
-        // 4 means the message arrived through the fallback only.
-        if done.code != 0 && done.code != 4 {
+        if done.code != 0 {
             fail trouble("the person could not be asked")
         }
     }
