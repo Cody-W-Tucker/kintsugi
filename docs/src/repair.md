@@ -56,9 +56,8 @@ flowchart TB
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
 | Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, the direct command, the package-conflict protocol when a host sets it, and the wiring from listed build, upgrade and update units to the protocol and its retry service | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
-| Escalation scripts | Session runner, direct reports, shared message building, and the checker the timer still runs | [nix/escalate/](../../nix/escalate/) |
-| Blood alert checker and shared escalation primitives | Rewrite of the checker, reachable as the binary's escalate-alerts subcommand but not yet called by Nix | [src/alerts/](../../src/alerts/), [src/escalate/](../../src/escalate/) |
-| Blood direct reports and session runner | Rewrites of the direct command and session service, reachable as the binary's escalate and repair-sessions subcommands but not yet called by Nix | [src/direct_escalate/](../../src/direct_escalate/), [src/sessions/](../../src/sessions/) |
+| Blood alert checker and shared escalation primitives | The checker the timer runs, dispatched as the binary's escalate-alerts subcommand through a Nix wrapper | [src/alerts/](../../src/alerts/), [src/escalate/](../../src/escalate/) |
+| Blood direct reports and session runner | The direct command and session service, dispatched as the binary's escalate and repair-sessions subcommands through Nix wrappers | [src/direct_escalate/](../../src/direct_escalate/), [src/sessions/](../../src/sessions/) |
 | Package-conflict protocol | Blood workflow dispatched as the `kintsugi` binary's package-conflict subcommand, with diagnosis, shared fixing rules and repair prompts, and recorded scenarios and fixes; replay asks the real diagnosing agent for each cause and fix choice | [src/](../../src/), [nix/protocols/](../../nix/protocols/), [nix/kintsugi-bin.nix](../../nix/kintsugi-bin.nix), [nix/blood.nix](../../nix/blood.nix) |
 | Skill | How an agent works one repair session to a verified fix | [skills/kintsugi-repair/](../../skills/kintsugi-repair/) |
 
@@ -69,9 +68,7 @@ You get one queued prompt per new problem, with its reading, target, and runbook
 - **What goes in:** firing alerts, read live each run, plus recovery queries against recent alert history.
 - **What comes out:** one queued prompt for the longest-firing non-alert-only problem on a machine with no agent working, and a try recorded at handoff, whatever the run's outcome.
 - **Who uses it:** the repair session service, which runs the agent.
-- No timer or service calls the Blood checker yet, and its shared primitives also serve
-  the Blood direct-report and session-runner rewrites.
-  Nix wiring is deferred, so the timer still runs the shell checker.
+- Nix runs the Blood checker through a thin wrapper as `escalate-alerts`, and its shared primitives also serve the direct-report and session-runner subcommands.
 - **What it relies on:** labels that pass validation, and a reachable Prometheus.
 - Results with untrusted labels are rejected, counting only how many it dropped.
 - A result without a `host` label is treated as belonging to this machine.

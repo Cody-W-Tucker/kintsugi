@@ -25,9 +25,9 @@ Keep at most four boxes side by side.
 ## Where to verify claims
 
 - Check needs against `nix/needs.nix` and `nix/kintsugi.nix`, which turns them into Prometheus rules.
-- Check coverage against `nix/kin/coverage.nix` and `nix/kin/kin.sh`.
-- Check repair against `nix/kintsugi.nix` and each script in `nix/escalate/`.
-- Check workarounds against `nix/workarounds.nix`, `nix/kin/workarounds.nix`, `nix/kin/workarounds.jq` and `nix/kin/kin.sh`.
+- Check coverage against `nix/kin/coverage.nix` and `src/kin/`.
+- Check repair against `nix/kintsugi.nix`, `src/alerts/`, `src/direct_escalate/`, `src/escalate/`, `src/probes/` and `src/sessions/`.
+- Check workarounds against `nix/workarounds.nix`, `nix/kin/workarounds.nix`, `src/kin/` and `src/probes/`.
 - Check gaps against the assertions in `nix/kintsugi.nix`, which refuse what is not built yet.
 - `docs/decisions.md` says which separations were chosen.
 

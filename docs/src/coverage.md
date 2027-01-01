@@ -29,9 +29,9 @@ flowchart TB
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
 | Component reading | Enabled services, programs, units, timers, containers, and packages from this source | [nix/kin/coverage.nix](../../nix/kin/coverage.nix) |
-| kin program | Blood reports over every NixOS host of the flake and its Home Manager users, dispatched as `kintsugi kin`; the shell program the `kin` package runs stays until the final wiring | [src/kin/](../../src/kin/), [nix/kin/kin.sh](../../nix/kin/kin.sh) |
-| Needs tree | Groups needs by name across hosts and nests them by `partOf`; Blood renders it, and the shell program still uses its jq helper | [src/kin/needs.blood](../../src/kin/needs.blood), [nix/kin/needs-tree.jq](../../nix/kin/needs-tree.jq) |
-| kin wiring | The `kin` package with its reading and rendering helpers | [nix/kin/default.nix](../../nix/kin/default.nix) |
+| kin program | Blood reports over every NixOS host of the flake and its Home Manager users, dispatched as `kintsugi kin` | [src/kin/](../../src/kin/) |
+| Needs tree | Groups needs by name across hosts and nests them by `partOf`; Blood renders it | [src/kin/needs.blood](../../src/kin/needs.blood) |
+| kin wiring | A thin wrapper over the Blood binary, passing the coverage and workarounds Nix readers and git | [nix/kin/default.nix](../../nix/kin/default.nix) |
 | Skill | How an agent traces a component to its purpose in the reports | [skills/kintsugi-coverage/](../../skills/kintsugi-coverage/) |
 
 ## Components

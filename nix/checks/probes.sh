@@ -15,7 +15,7 @@ ln -s "$KIN_STUB" bin/kin
 here() {
   local inner
   inner=$(sed -n 's/^.*PROBE=\(.*workarounds-to-act-on\).*$/\1/p' "$1" | tr -d "'\"")
-  sed -e 's|/nix/store/[^:"]*-kin/bin|'"$PWD/bin|g" "$inner" >"$2-inner"
+  sed -e 's|/nix/store/[^/]*-kin/bin|'"$PWD/bin|g" "$inner" >"$2-inner"
   sed -e "s|/var/lib/kintsugi/probes|$PWD/readings|g" -e "s|$inner|$PWD/$2-inner|g" "$1" >"$2"
   chmod +x "$2" "$2-inner"
 }
