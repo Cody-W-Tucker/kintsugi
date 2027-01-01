@@ -35,6 +35,7 @@ flowchart TB
 | Need | Experience plus optional alerts, objectives, locations, components, and a parent need | [nix/needs.nix](../../nix/needs.nix) |
 | Objectives and alerts | Each names a reading, a target or expression, a summary, and a runbook; `notifyOnly` makes it tell the person instead of starting an agent | [nix/needs.nix](../../nix/needs.nix) |
 | Probe indicator | A program run on its interval, printing one number, or nothing, or failing | [nix/needs.nix](../../nix/needs.nix) |
+| Skill | How an agent declares a need and turns it into monitoring | [skills/kintsugi-needs/](../../skills/kintsugi-needs/) |
 
 ## Need
 
