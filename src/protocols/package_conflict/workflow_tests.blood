@@ -1,4 +1,4 @@
-namespace package_conflict.tests
+namespace kintsugi.protocols.package_conflict.tests
 
 const OLD: str = "1111111111111111111111111111111111111111"
 const NEW: str = "2222222222222222222222222222222222222222"
@@ -7,13 +7,13 @@ const THIRD: str = "3333333333333333333333333333333333333333"
 pub struct ScriptedDesk {
     diagnosis: str = "DIAGNOSIS: package-conflict"
     repair: str = "MERGED: adapted 2222222222222222222222222222222222222222"
-    statuses_repeating_last: Vec<package_conflict.BuildStatus>
-    retry_statuses_repeating_last: Vec<package_conflict.BuildStatus> = [.Healthy]
+    statuses_repeating_last: Vec<kintsugi.protocols.package_conflict.BuildStatus>
+    retry_statuses_repeating_last: Vec<kintsugi.protocols.package_conflict.BuildStatus> = [.Healthy]
     heads_repeating_last: Vec<str> = ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"]
     contained: Vec<str> = []
-    trigger: package_conflict.Trigger = .FailedBuild
+    trigger: kintsugi.protocols.package_conflict.Trigger = .FailedBuild
     dated: bool = true
-    response: Option<package_conflict.Response> = .None
+    response: Option<kintsugi.protocols.package_conflict.Response> = .None
 }
 
 priv struct State {
@@ -38,19 +38,19 @@ priv fn note(state: std.sync.Shared<std.sync.Mutex<State>>, call: str) {
     })
 }
 
-layer CallLog.Scripted(move script: ScriptedDesk): package_conflict.Desk, CallLog {
+layer CallLog.Scripted(move script: ScriptedDesk): kintsugi.protocols.package_conflict.Desk, CallLog {
     let state: std.sync.Shared<std.sync.Mutex<State>> =
         begin(move script)
-    fn build_status() -> package_conflict.BuildStatus {
-        std.sync.Shared.with_mutex<State, package_conflict.BuildStatus>(state, |mut st: State| -> package_conflict.BuildStatus {
+    fn build_status() -> kintsugi.protocols.package_conflict.BuildStatus {
+        std.sync.Shared.with_mutex<State, kintsugi.protocols.package_conflict.BuildStatus>(state, |mut st: State| -> kintsugi.protocols.package_conflict.BuildStatus {
             let last = st.script.statuses_repeating_last.len() - 1
             let at = if st.readings < last { st.readings } else { last }
             st.readings += 1
             st.script.statuses_repeating_last[at]
         })
     }
-    fn retry_status() -> package_conflict.BuildStatus {
-        std.sync.Shared.with_mutex<State, package_conflict.BuildStatus>(state, |mut st: State| -> package_conflict.BuildStatus {
+    fn retry_status() -> kintsugi.protocols.package_conflict.BuildStatus {
+        std.sync.Shared.with_mutex<State, kintsugi.protocols.package_conflict.BuildStatus>(state, |mut st: State| -> kintsugi.protocols.package_conflict.BuildStatus {
             let last = st.script.retry_statuses_repeating_last.len() - 1
             let at = if st.retry_readings < last { st.retry_readings } else { last }
             st.retry_readings += 1
@@ -62,8 +62,8 @@ layer CallLog.Scripted(move script: ScriptedDesk): package_conflict.Desk, CallLo
         note(state, "diagnose")
         std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { st.script.diagnosis.clone() })
     }
-    fn response_for(diagnosis: package_conflict.Diagnosis) -> package_conflict.Response {
-        let chosen = std.sync.Shared.with_mutex<State, Option<package_conflict.Response>>(state, |mut st: State| -> Option<package_conflict.Response> { st.script.response })
+    fn response_for(diagnosis: kintsugi.protocols.package_conflict.Diagnosis) -> kintsugi.protocols.package_conflict.Response {
+        let chosen = std.sync.Shared.with_mutex<State, Option<kintsugi.protocols.package_conflict.Response>>(state, |mut st: State| -> Option<kintsugi.protocols.package_conflict.Response> { st.script.response })
         chosen ?? match diagnosis {
             .PackageConflict => .Repair,
             .Transient => .Retry,
@@ -111,10 +111,10 @@ layer CallLog.Scripted(move script: ScriptedDesk): package_conflict.Desk, CallLo
     }
 }
 
-priv fn recorded_calls_for(move script: ScriptedDesk) -> str fails { package_conflict.Trouble } {
+priv fn recorded_calls_for(move script: ScriptedDesk) -> str fails { kintsugi.common.Trouble } {
     let trigger = script.trigger
     provide { CallLog.Scripted(move script) } {
-        package_conflict.run("The overnight build failed.", trigger)?
+        kintsugi.protocols.package_conflict.run("The overnight build failed.", trigger)?
         CallLog.calls()
     }
 }
@@ -173,7 +173,7 @@ test "a merge upstream does not confirm is never retried" {
 
 test "a malformed upstream revision stops the protocol" {
     let stopped = recorded_calls_for(ScriptedDesk { statuses_repeating_last: [.Failed], heads_repeating_last: ["main"] }) catch {
-        package_conflict.Trouble { message } => message,
+        kintsugi.common.Trouble { message } => message,
     }
     assert stopped == "the upstream revision is not a full commit id: main"
 }
@@ -187,7 +187,7 @@ test "a failed retry unit fails the retry even when watched units recovered" {
 }
 
 test "a diagnosis may be formatted" {
-    assert package_conflict.parse_diagnosis("Because.\n\n**DIAGNOSIS:** `reboot-required`\n") == .RebootRequired
+    assert kintsugi.protocols.package_conflict.parse_diagnosis("Because.\n\n**DIAGNOSIS:** `reboot-required`\n") == .RebootRequired
 }
 
 test "a failed update is finished without a diagnosis, then built" {

@@ -1,0 +1,7 @@
+namespace kintsugi.common
+
+pub fn write_stdout_line(text: str) needs { std.sys.Stdio } fails { Trouble } {
+    std.sys.Stdio.write_out("$text\n") catch {
+        std.sys.IoError { .. } => fail trouble("could not write to standard output"),
+    }
+}
