@@ -1,0 +1,105 @@
+namespace kintsugi.probes
+
+const PROBE_USAGE: str = "Usage: kintsugi probe [--if-due]\n"
+const WORKAROUNDS_USAGE: str = "Usage: kintsugi workarounds-probe\n"
+
+priv fn optional_env_u64(name: str, default: u64) -> u64 needs { std.sys.Env } fails { kintsugi.common.Trouble } {
+    match kintsugi.common.optional_env(name) {
+        .Some(raw) => std.num.parse_u64(raw) ?? fail kintsugi.common.trouble("$name is not a whole number"),
+        .None => default,
+    }
+}
+
+priv fn dispatch_probe(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kintsugi.common.Trouble } {
+    let if_due = if args.is_empty() {
+        false
+    } else if args.len() == 1 && args[0] == "--if-due" {
+        true
+    } else {
+        std.sys.Stdio.eprintln(PROBE_USAGE)
+        return 2
+    }
+    let probe_dir = kintsugi.common.required_env("PROBE_DIR")?
+    let unit = kintsugi.common.required_env("UNIT")?
+    let labels = kintsugi.common.required_env("LABELS")?
+    let probe_program = kintsugi.common.required_env("PROBE")?
+    let target = kintsugi.common.required_env("TARGET")?
+    let interval_seconds = kintsugi.common.required_env_u64("INTERVAL_SECONDS")?
+    let on_change = kintsugi.common.optional_env("ON_CHANGE")
+    let tick_seconds = optional_env_u64("TICK_SECONDS", 0)?
+    let timeout_seconds = optional_env_u64("TIMEOUT_SECONDS", 0)?
+    let lock_path = "$probe_dir/$unit.lock"
+    let .Some(lock_fd) = kintsugi.probes.host.acquire_lock(lock_path, if_due)? else {
+        return 0
+    }
+    defer {
+        std.sys.Fs.close(move lock_fd) catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("kintsugi probe: could not close lock file $lock_path"),
+        }
+    }
+    let config = ProbeConfig {
+        labels,
+        target,
+        interval_seconds,
+        on_change,
+        tick_seconds,
+        timeout_seconds,
+    }
+    provide { kintsugi.probes.host.LiveProbe("$probe_dir/$unit.prom", probe_program) } {
+        run_probe(config, if_due)?
+    }
+    0
+}
+
+pub fn run_probe_cli(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    dispatch_probe(args) catch {
+        kintsugi.common.Trouble { message } => {
+            std.sys.Stdio.eprintln("kintsugi probe: $message")
+            1
+        },
+    }
+}
+
+priv fn dispatch_workarounds(args: [str]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kintsugi.common.Trouble } {
+    if !args.is_empty() {
+        std.sys.Stdio.eprintln(WORKAROUNDS_USAGE)
+        return 2
+    }
+    let configuration = kintsugi.common.required_env("CONFIGURATION")?
+    let kin_command = kintsugi.common.optional_env("KIN_COMMAND") ?? "kin"
+    provide { kintsugi.probes.host.LiveWorkarounds } {
+        run_workarounds_probe(configuration, kin_command)?
+    }
+    0
+}
+
+pub fn run_workarounds_cli(args: [str]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    dispatch_workarounds(args) catch {
+        kintsugi.common.Trouble { message } => {
+            std.sys.Stdio.eprintln("kintsugi workarounds-probe: $message")
+            1
+        },
+    }
+}
