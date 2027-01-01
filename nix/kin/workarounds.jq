@@ -32,8 +32,13 @@
 | if $json then
     [
       $all[]
-      | if (.needed | length) > 0 and (.due | length) == 0 then .act = [] else . end
-      | .act += ([.name as $name | .scope as $scope | $unclear[] | select(.name == $name and .scope == $scope) | .text] | unique)
+      | ([.name as $name | .scope as $scope | $unclear[] | select(.name == $name and .scope == $scope) | .text] | unique) as $texts
+      | .act = (
+          if (.needed | length) > 0 and (.due | length) == 0 then
+            if ($texts | length) > 0 and (.gone | length) > 0 then [.act[0]] + $texts else $texts end
+          else .act + $texts
+          end
+        )
       | select(.act != [])
       | {name, scope, hosts, act}
     ]
