@@ -13,6 +13,7 @@ flowchart TB
   person["Person answers or dismisses"]
   summary["Summary posted to repairs channel"]
   escalate["escalate, for direct reports"]
+  protocol["Approved package-conflict protocol"]
   recovery["Recovery: alert gone, host reporting steadily"]
   probeObj["Probe objective declared in a need"]
   probeRun["Probe runner, on its own timer"]
@@ -22,14 +23,18 @@ flowchart TB
   prom -->|"hands firing problems to"| checker
   checker -->|"hands the longest-firing non-alert-only problem, one per machine, to"| queue
   checker -->|"tells the person once, starting no agent, for alert-only problems"| board
-  queue -->|"runs the agent on"| agent
+  queue -->|"runs the ordinary agent on"| agent
+  queue -->|"hands a protocol-marked session to"| protocol
+  protocol -->|"repairs only a package conflict through"| agent
+  protocol -->|"asks, when the cause is unclear or a repair or retry fails, through"| board
+  protocol -->|"finishes by leaving a handoff for a later answer back in"| queue
   agent -->|"posts its summary to"| summary
   agent -->|"asks through"| board
   board -->|"carries the question to"| person
   person -->|"answers back into"| queue
   checker -->|"checks steady reporting and recent alerts for"| recovery
   recovery -->|"closes the reminder task, leaving any left-to-person task open, through"| board
-  escalate -->|"opens a quiet task and queues a prompt in a new session"| queue
+  escalate -->|"opens a quiet task and queues a prompt in a new session, marking it for an approved protocol when asked"| queue
   probeObj -->|"runs as the Kintsugi user once its interval has passed"| probeRun
   probeRun -->|"writes its reading for"| exporter
   exporter -->|"carries the reading into"| prom
@@ -45,8 +50,9 @@ flowchart TB
 
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
-| Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, and the direct command | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
+| Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, the direct command, and the approved-protocol set | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
 | Escalation scripts | Checker, session runner, direct reports, and shared message building | [nix/escalate/](../../nix/escalate/) |
+| Package-conflict protocol | Blood workflow with diagnosis and repair prompts and recorded scenarios; replay asks the real diagnosing agent about them | [nix/protocols/](../../nix/protocols/) |
 | Skill | How an agent works one repair session to a verified fix | [skills/kintsugi-repair/](../../skills/kintsugi-repair/) |
 
 ## Alert checker
@@ -84,8 +90,8 @@ The agent works in the session that took the problem, and your answer comes back
 - **What comes out:** agent runs, and a summary of every run posted to the repairs channel.
 - **Who uses it:** the agent and the person, in the same session.
 - **What it relies on:** an agent command, and a notify program for the board.
-- A run that exits with an error also opens a task for the person under a separate session.
-- Answers to that task start no agent, so it cannot send the problem back in circles.
+- A run that exits with an error also opens a task for the person under a separate session, whose answers start no agent.
+- A protocol or handoff session instead gets its failure ask in its own session, so an answer can return with the handoff.
 - A session is kept while its problem still points to it, it was used recently, or a question is open.
 - Answers from the person run immediately, so a waiting session never holds up its machine.
 
@@ -117,10 +123,25 @@ A recovered problem closes its reminder and drops its state, leaving any left-to
 
 Other software can report a problem without Prometheus, in a fresh session of its own.
 
-- **What goes in:** a need, a summary, and a runbook, through the `escalate` command.
+- **What goes in:** a need, a summary, and a runbook, through the `escalate` command, optionally naming a protocol.
 - **What comes out:** a quiet board task and a queued prompt, without a reading.
 - **What it relies on:** the need being declared, and the agent closing the task when it judges the problem fixed.
 - Direct reports skip the checker's queue, so a busy machine does not hold them back.
+- An unapproved or outdated named protocol falls back to the ordinary agent, with a warning at build time.
+- A second report naming a protocol already running, or whose handoff question is still open, is skipped.
+
+## Package-conflict protocol
+
+A failed overnight build or upgrade can follow a tested workflow instead of the ordinary agent.
+
+- **What goes in:** the direct report, host evidence, and readings of whether builds are healthy, running, or failed, one a minute while running.
+- **What comes out:** nothing changed when healthy, reboot-required, or service-degraded; a retry for a transient failure; for a package conflict, a repair whose merge upstream confirms before any retry.
+- **What comes out, otherwise:** a question to the person when the cause is unclear, the repair is blocked, or the retry fails or does not finish.
+- **Who uses it:** only direct reports naming it, on a host whose approved version matches the protocol version; alerts and ordinary reports never reach it.
+- **What it relies on:** host-supplied diagnose, evidence, status, head, contains, and retry commands, and an agent command for the repair.
+- **What you can change:** approval, by setting the approved version after replay passes; the diagnosing agent gets no tools and no session.
+- The version hashes the protocol's code, prompts, scenarios, and Blood version, not the host's diagnosing model.
+- When it finishes, the quiet task closes and a handoff remains, so a later answer reaches the ordinary agent with what happened.
 
 ## Gaps
 
