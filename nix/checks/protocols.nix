@@ -3,45 +3,32 @@ let
   inherit (pkgs) lib;
   stub = name: pkgs.writeShellScript name (builtins.readFile ./protocol-stubs.sh);
   host =
-    approve:
+    protocol:
     (import "${pkgs.path}/nixos/lib/eval-config.nix" {
       system = null;
       modules = [
         ../kintsugi.nix
-        (
-          { config, ... }:
-          {
-            nixpkgs.pkgs = pkgs;
-            system.stateVersion = "26.11";
-            kintsugi.needs.updates.experience = "Updates arrive by themselves";
-            systemd.services = {
-              build.script = "true";
-              upgrade.script = "true";
-              "inputs@".script = "true";
+        ({
+          nixpkgs.pkgs = pkgs;
+          system.stateVersion = "26.11";
+          kintsugi.needs.updates.experience = "Updates arrive by themselves";
+          systemd.services = {
+            build.script = "true";
+            upgrade.script = "true";
+            "inputs@".script = "true";
+          };
+          services.kintsugi = {
+            enable = true;
+            user = "repair";
+            agent = {
+              command = "${stub "agent"}";
+              diagnose = "${stub "diagnose"}";
             };
-            services.kintsugi = {
-              enable = true;
-              user = "repair";
-              agent = {
-                command = "${stub "agent"}";
-                diagnose = "${stub "diagnose"}";
-              };
-              notify.command = "${stub "notify"}";
-              instructions = "HOST INSTRUCTIONS";
-              protocols.package-conflict = {
-                approved = if approve then config.services.kintsugi.protocols.package-conflict.version else "older";
-                need = "updates";
-                units = [
-                  "build"
-                  "upgrade"
-                ];
-                updates."inputs@" = "Continue the unfinished branch.";
-                repository = "/build/repository";
-                instructions = "Fix it carefully.";
-              };
-            };
-          }
-        )
+            notify.command = "${stub "notify"}";
+            instructions = "HOST INSTRUCTIONS";
+            protocols.package-conflict = protocol;
+          };
+        })
       ];
     }).config;
   stubs = pkgs.linkFarm "protocol-stubs" (lib.genAttrs [ "systemctl" "journalctl" ] stub);
@@ -50,13 +37,28 @@ let
     sessions = config.systemd.services.kintsugi-repair-sessions.serviceConfig.ExecStart;
     retry = config.systemd.services."kintsugi-package-conflict-retry".serviceConfig.ExecStart;
   };
-  approved = host true;
-  outdated = host false;
+  facts = {
+    need = "updates";
+    units = [
+      "build"
+      "upgrade"
+    ];
+    updates."inputs@" = "Continue the unfinished branch.";
+    repository = "/build/repository";
+    instructions = "Fix it carefully.";
+  };
+  configured = host facts;
+  overridden = host (
+    facts
+    // {
+      responses.transient = "repair";
+      prompts.fixing = "OWN FIXING RULES";
+    }
+  );
+  without = host null;
 in
-assert !(lib.any (lib.hasInfix "package-conflict protocol") approved.warnings);
-assert lib.any (lib.hasInfix "package-conflict protocol") outdated.warnings;
 assert
-  approved.systemd.services."kintsugi-package-conflict-retry".serviceConfig.TimeoutStartSec
+  configured.systemd.services."kintsugi-package-conflict-retry".serviceConfig.TimeoutStartSec
   == "infinity";
 pkgs.runCommandLocal "kintsugi-protocols" {
   nativeBuildInputs = [
@@ -64,10 +66,12 @@ pkgs.runCommandLocal "kintsugi-protocols" {
     pkgs.jq
   ];
   PROGRAM_STUBS = stubs;
-  APPROVED_ESCALATE = (scripts approved).escalate;
-  APPROVED_SESSIONS = (scripts approved).sessions;
-  REPORT_SCRIPT = approved.systemd.services."kintsugi-package-conflict@".script;
-  OUTDATED_ESCALATE = (scripts outdated).escalate;
-  OUTDATED_SESSIONS = (scripts outdated).sessions;
-  RETRY_SCRIPT = (scripts approved).retry;
+  CONFIGURED_ESCALATE = (scripts configured).escalate;
+  CONFIGURED_SESSIONS = (scripts configured).sessions;
+  REPORT_SCRIPT = configured.systemd.services."kintsugi-package-conflict@".script;
+  WITHOUT_ESCALATE = (scripts without).escalate;
+  WITHOUT_SESSIONS = (scripts without).sessions;
+  OVERRIDDEN_ESCALATE = (scripts overridden).escalate;
+  OVERRIDDEN_SESSIONS = (scripts overridden).sessions;
+  RETRY_SCRIPT = (scripts configured).retry;
 } (builtins.readFile ./protocols.sh)

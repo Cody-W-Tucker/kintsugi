@@ -1,6 +1,6 @@
 namespace package_conflict
 
-const USAGE: str = "Usage: kintsugi-package-conflict <command>\n\n  repair <session>  Run the protocol for the report on standard input\n  replay [times]    Ask the diagnosing agent for the cause and the fix of every recorded failure\n  version           Print the version a person approves\n"
+const USAGE: str = "Usage: kintsugi-package-conflict <command>\n\n  repair <session>  Run the protocol for the report on standard input\n  replay [times]    Ask the diagnosing agent for the cause and the fix of every recorded failure\n"
 
 priv fn out(text: str) needs { std.sys.Stdio } fails { Trouble } {
     std.sys.Stdio.write_out("$text\n") catch {
@@ -95,10 +95,6 @@ priv fn dispatch(args: [str]) -> u8 needs {
             let wrong = replay("scenarios", times)? + replay("fixes", times)?
             return if wrong == 0 { 0 } else { 1 }
         }
-    }
-    if args.len() == 1 && args[0] == "version" {
-        out(package_conflict.host.setting("PROTOCOL_VERSION")?)?
-        return 0
     }
     std.sys.Stdio.eprintln(USAGE)
     2

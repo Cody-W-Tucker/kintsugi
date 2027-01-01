@@ -14,6 +14,7 @@ pub struct Script {
     contained: Vec<str> = []
     updating: bool = false
     dated: bool = true
+    response: Option<package_conflict.Response> = .None
 }
 
 priv struct State {
@@ -63,6 +64,16 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
         note(state, "diagnose")
         std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { st.script.diagnosis.clone() })
     }
+    fn response(diagnosis: package_conflict.Diagnosis) -> package_conflict.Response {
+        let chosen = std.sync.Shared.with_mutex<State, Option<package_conflict.Response>>(state, |mut st: State| -> Option<package_conflict.Response> { st.script.response })
+        chosen ?? match diagnosis {
+            .PackageConflict => .Repair,
+            .Transient => .Retry,
+            .RebootRequired => .Leave,
+            .ServiceDegraded => .Leave,
+            .Unclear => .Ask,
+        }
+    }
     fn repair(_evidence: str, _report: str) -> str {
         note(state, "repair")
         std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { st.script.repair.clone() })
@@ -96,6 +107,7 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
     fn retry() { note(state, "retry") }
     fn ask(title: str, _details: str) { note(state, "ask $title") }
     fn pause() {}
+    fn patience() -> u64 { 5 }
     fn calls() -> str {
         std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { std.text.join(st.calls, ", ") })
     }
@@ -200,4 +212,10 @@ test "a workaround needs a dated entry" {
     let repair = "MERGED: workaround $NEW"
     assert performed(Script { statuses: [.Failed, .Healthy], repair: repair.clone() })? == "diagnose, repair, retry"
     assert performed(Script { statuses: [.Failed], repair, dated: false })? == "diagnose, repair, ask The package repair needs you: The agent merged a workaround without a dated entry, so nothing will say when to remove it."
+}
+
+test "a system can answer a cause in its own way" {
+    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: transient", response: .Some(.Leave) })? == "diagnose"
+    assert performed(Script { statuses: [.Failed], response: .Some(.Ask) })? == "diagnose, ask The package repair needs you: The cause is package-conflict."
+    assert performed(Script { statuses: [.Failed, .Healthy], diagnosis: "DIAGNOSIS: service-degraded", response: .Some(.Repair) })? == "diagnose, repair, retry"
 }
