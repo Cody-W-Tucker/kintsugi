@@ -1,0 +1,307 @@
+namespace kintsugi.kin
+
+priv struct GroupedWorkaround {
+    name: str
+    scope: str
+    hosts: Vec<str>
+    review_by: str
+    keeps: Vec<str>
+    needed: Vec<str>
+    gone_count: u64
+    due_count: u64
+    has_probe: bool
+    act: Vec<str>
+}
+
+@derive(std.Json)
+priv struct WorkaroundActionJson {
+    name: str
+    scope: str
+    hosts: Vec<str>
+    act: Vec<str>
+}
+
+pub struct WorkaroundsReportInput {
+    pub entries: Vec<WorkaroundEntry>
+    pub today: str
+    pub fixed: Vec<FixedProbe>
+    pub unclear: Vec<UnclearProbe>
+    pub mode: WorkaroundsMode
+    pub any_host_read: bool
+    pub host_errors: Vec<str>
+}
+
+priv fn cmp_probe_target(a: ProbeTarget, b: ProbeTarget) -> Ordering {
+    let by_name = std.text.cmp(a.name, b.name)
+    if by_name != .Equal { return by_name }
+    let by_scope = std.text.cmp(a.scope, b.scope)
+    if by_scope != .Equal { return by_scope }
+    let by_host = std.text.cmp(a.host, b.host)
+    if by_host != .Equal { return by_host }
+    let by_attr = std.text.cmp(a.attr, b.attr)
+    if by_attr != .Equal { return by_attr }
+    std.text.cmp(a.program, b.program)
+}
+
+priv fn probe_target_eq(a: ProbeTarget, b: ProbeTarget) -> bool {
+    a.name == b.name && a.scope == b.scope && a.host == b.host && a.attr == b.attr && a.program == b.program
+}
+
+pub fn unique_probes(entries: [WorkaroundEntry]) -> Vec<ProbeTarget> {
+    let raw: Vec<ProbeTarget> = []
+    for entry in entries {
+        if entry.probe is .Some(probe) {
+            raw.push(ProbeTarget {
+                name: entry.name.clone(),
+                scope: entry.scope.clone(),
+                host: entry.host.clone(),
+                attr: probe.attr.clone(),
+                program: probe.program.clone(),
+            })
+        }
+    }
+    raw.sort_by(cmp_probe_target)
+    let out: Vec<ProbeTarget> = []
+    for item in raw {
+        if out.is_empty() || !probe_target_eq(out[out.len() - 1], item) {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+priv fn is_fixed_entry(entry: WorkaroundEntry, fixed: [FixedProbe]) -> bool {
+    let .Some(probe) = entry.probe else { return false }
+    for item in fixed {
+        if item.name == entry.name && item.host == entry.host && item.attr == probe.attr && item.program == probe.program {
+            return true
+        }
+    }
+    false
+}
+
+priv fn group_key(name: str, scope: str) -> str {
+    "$name\u{0000}$scope"
+}
+
+priv fn group_workarounds(
+    entries: [WorkaroundEntry],
+    today: str,
+    fixed: [FixedProbe],
+) -> Vec<GroupedWorkaround> {
+    let keys: Vec<str> = []
+    let key_pairs: Map<str, (str, str)> = Map.new()
+    for entry in entries {
+        let key = group_key(entry.name, entry.scope)
+        if !key_pairs.contains(key) {
+            keys.push(key.clone())
+            key_pairs.insert(key, (entry.name.clone(), entry.scope.clone()))
+        }
+    }
+    let groups: Vec<GroupedWorkaround> = []
+    for key in keys {
+        let (name, scope) = key_pairs.lookup(key) ?? continue
+        let hosts: Vec<str> = []
+        let keeps: Vec<str> = []
+        let needed: Vec<str> = []
+        let gone_hosts: Vec<str> = []
+        let gone_messages: Vec<str> = []
+        let due_messages: Vec<str> = []
+        let review_by = ""
+        let gone_count: u64 = 0
+        let due_count: u64 = 0
+        let has_probe = false
+        for entry in entries {
+            if entry.name == name && entry.scope == scope {
+                let entry_fixed = is_fixed_entry(entry, fixed)
+                let entry_gone = entry.obsolete || entry_fixed
+                hosts.push(entry.host.clone())
+                if review_by.is_empty() || std.text.cmp(entry.review_by, review_by) == .Less {
+                    review_by = entry.review_by.clone()
+                }
+                for kept in entry.keeps {
+                    keeps.push(kept.clone())
+                }
+                if entry.probe is .Some(_) {
+                    has_probe = true
+                }
+                if entry_gone {
+                    gone_count += 1
+                    gone_hosts.push(entry.host.clone())
+                    if entry_fixed {
+                        gone_messages.push(entry.messages.fixed.clone())
+                    } else {
+                        gone_messages.push(entry.messages.obsolete.clone())
+                    }
+                } else {
+                    needed.push(entry.host.clone())
+                }
+                if std.text.cmp(entry.review_by, today) != .Greater {
+                    due_count += 1
+                    due_messages.push(entry.messages.due.clone())
+                }
+            }
+        }
+        let sorted_hosts = dedup_sorted(move hosts)
+        let sorted_keeps = dedup_sorted(move keeps)
+        let sorted_needed = dedup_sorted(move needed)
+        let sorted_gone_hosts = dedup_sorted(move gone_hosts)
+        let sorted_gone_msgs = dedup_sorted(move gone_messages)
+        let sorted_due_msgs = dedup_sorted(move due_messages)
+        let act: Vec<str> = []
+        if gone_count > 0 && sorted_needed.is_empty() {
+            act = sorted_gone_msgs
+        } else if gone_count > 0 {
+            let due_tail = if due_count > 0 {
+                " ${std.text.join(sorted_due_msgs, " ")}"
+            } else {
+                ""
+            }
+            act.push("Workaround `$name` is no longer needed on ${std.text.join(sorted_gone_hosts, ", ")}, but still is on ${std.text.join(sorted_needed, ", ")}. Keep its code while any host needs it.$due_tail")
+            for msg in sorted_gone_msgs {
+                act.push(msg.clone())
+            }
+        } else if due_count > 0 {
+            act = sorted_due_msgs
+        }
+        groups.push(GroupedWorkaround {
+            name,
+            scope,
+            hosts: sorted_hosts,
+            review_by,
+            keeps: sorted_keeps,
+            needed: sorted_needed,
+            gone_count,
+            due_count,
+            has_probe,
+            act,
+        })
+    }
+    groups.sort_by(|a: GroupedWorkaround, b: GroupedWorkaround| -> Ordering {
+        let by_date = std.text.cmp(a.review_by, b.review_by)
+        if by_date != .Equal { return by_date }
+        let by_name = std.text.cmp(a.name, b.name)
+        if by_name != .Equal { return by_name }
+        std.text.cmp(a.scope, b.scope)
+    })
+    groups
+}
+
+priv fn unclear_texts_for(unclear: [UnclearProbe], name: str, scope: str) -> Vec<str> {
+    let texts: Vec<str> = []
+    for item in unclear {
+        if item.name == name && item.scope == scope {
+            texts.push(item.text.clone())
+        }
+    }
+    dedup_sorted(move texts)
+}
+
+priv fn format_workarounds_json(groups: [GroupedWorkaround], unclear: [UnclearProbe]) -> str {
+    let actions: Vec<WorkaroundActionJson> = []
+    for group in groups {
+        let texts = unclear_texts_for(unclear, group.name, group.scope)
+        let final_act: Vec<str> = []
+        if !group.needed.is_empty() && group.due_count == 0 {
+            if !texts.is_empty() && group.gone_count > 0 {
+                final_act.push(group.act[0].clone())
+                for text in texts {
+                    final_act.push(text.clone())
+                }
+            } else {
+                final_act = texts
+            }
+        } else {
+            for msg in group.act {
+                final_act.push(msg.clone())
+            }
+            for text in texts {
+                final_act.push(text.clone())
+            }
+        }
+        if !final_act.is_empty() {
+            actions.push(WorkaroundActionJson {
+                name: group.name.clone(),
+                scope: group.scope.clone(),
+                hosts: group.hosts.clone(),
+                act: final_act,
+            })
+        }
+    }
+    "${std.json.encode_pretty(actions)}\n"
+}
+
+priv fn has_multiple_scopes(groups: [GroupedWorkaround], name: str) -> bool {
+    let first_scope = ""
+    for group in groups {
+        if group.name == name {
+            if first_scope.is_empty() {
+                first_scope = group.scope.clone()
+            } else if first_scope != group.scope {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn format_workarounds(input: WorkaroundsReportInput) -> str {
+    let groups = group_workarounds(input.entries.view_of(), input.today, input.fixed.view_of())
+    if input.mode == .TestedJson {
+        return format_workarounds_json(groups.view_of(), input.unclear.view_of())
+    }
+    let tested = input.mode == .Tested
+    let sections: Vec<Section> = []
+    for err_line in input.host_errors {
+        sections.push(Section { heading: err_line.clone(), lines: [] })
+    }
+    if input.any_host_read {
+        let body: Vec<str> = []
+        let act_lines: Vec<str> = []
+        for group in groups {
+            let scope_tag = if has_multiple_scopes(groups.view_of(), group.name) {
+                " [${group.scope}]"
+            } else {
+                ""
+            }
+            let keeps_tag = if group.keeps.is_empty() {
+                "names no need"
+            } else {
+                "keeps ${std.text.join(group.keeps, ", ")}"
+            }
+            let probe_tag = if group.has_probe {
+                if tested { ", tested" } else { ", has a test" }
+            } else {
+                ""
+            }
+            body.push("  ${group.review_by} ${group.name} (${std.text.join(group.hosts, ", ")})$scope_tag, $keeps_tag$probe_tag")
+            for msg in group.act {
+                act_lines.push("  $msg")
+            }
+        }
+        body.push("")
+        if act_lines.is_empty() {
+            body.push("None is past its review date or known to be unneeded.")
+        } else {
+            body.push("Act on these:")
+            for line in act_lines {
+                body.push(line.clone())
+            }
+        }
+        sections.push(Section {
+            heading: "${groups.len()} workarounds, soonest review first:",
+            lines: body,
+        })
+    }
+    if !input.unclear.is_empty() {
+        let unclear_lines: Vec<str> = []
+        for item in input.unclear {
+            unclear_lines.push("  ${item.text}")
+        }
+        sections.push(Section {
+            heading: "Tests that could not tell whether the workaround is still needed. Fix the test: exit 0 means it still breaks, 1 means it no longer does.",
+            lines: unclear_lines,
+        })
+    }
+    format_sections(sections.view_of())
+}

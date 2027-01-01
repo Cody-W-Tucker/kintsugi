@@ -9,9 +9,9 @@ flowchart TB
   flake["Flake evaluation per host and user"]
   components["Components the source enables or names"]
   needs["Needs with locations and named components"]
-  report["kin coverage report to the person"]
-  changed["kin coverage changed, against the merge base"]
-  tree["kin needs tree, nested by part of"]
+  report["Coverage report to the person"]
+  changed["Coverage changed, against the merge base"]
+  tree["Needs tree, nested by part of"]
 
   person -->|"declares, fixes, or deletes a need"| needs
   flake -->|"reads"| components
@@ -29,8 +29,8 @@ flowchart TB
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
 | Component reading | Enabled services, programs, units, timers, containers, and packages from this source | [nix/kin/coverage.nix](../../nix/kin/coverage.nix) |
-| kin program | Reports over every NixOS host of the flake and its Home Manager users | [nix/kin/kin.sh](../../nix/kin/kin.sh) |
-| Needs tree | Groups needs by name across hosts and nests them by `partOf` | [nix/kin/needs-tree.jq](../../nix/kin/needs-tree.jq) |
+| kin program | Blood reports over every NixOS host of the flake and its Home Manager users, dispatched as `kintsugi kin`; the shell program the `kin` package runs stays until the final wiring | [src/kin/](../../src/kin/), [nix/kin/kin.sh](../../nix/kin/kin.sh) |
+| Needs tree | Groups needs by name across hosts and nests them by `partOf`; Blood renders it, and the shell program still uses its jq helper | [src/kin/needs.blood](../../src/kin/needs.blood), [nix/kin/needs-tree.jq](../../nix/kin/needs-tree.jq) |
 | kin wiring | The `kin` package with its reading and rendering helpers | [nix/kin/default.nix](../../nix/kin/default.nix) |
 | Skill | How an agent traces a component to its purpose in the reports | [skills/kintsugi-coverage/](../../skills/kintsugi-coverage/) |
 
@@ -70,4 +70,5 @@ The changed report narrows the judgment to what this change adds or breaks, agai
 - **What goes in:** each host compared with the merge base, only when Nix or lockfile changes exist since that base.
 - **What comes out:** uncovered components this change adds, and needs this change leaves with a missing component.
 - It does not list unwatched needs, even ones this change adds.
+- A failing or unreadable base cache does not stop the comparison: the base is re-evaluated uncached and the report still appears.
 - **Who uses it:** the person, asked about listed items in a change review only if the project wires `coverage --changed` into its pipeline.

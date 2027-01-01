@@ -1,0 +1,331 @@
+namespace kintsugi.kin.tests
+
+priv fn workarounds_fixture_h1() -> str {
+    """
+[{"name":"goneAll","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove goneAll.","due":"Review goneAll.","fixed":"Remove goneAll fixed."},"probe":null},
+ {"name":"kept","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove kept.","due":"Review kept.","fixed":"Remove kept fixed."},"probe":null},
+ {"name":"dueKept","scope":"NixOS","host":"h1","reviewBy":"2026-01-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove dueKept.","due":"Review dueKept.","fixed":"Remove dueKept fixed."},"probe":null},
+ {"name":"keptUnclear","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove keptUnclear.","due":"Review keptUnclear.","fixed":"Remove keptUnclear fixed."},"probe":null},
+ {"name":"unclearOnly","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove unclearOnly.","due":"Review unclearOnly.","fixed":"Remove unclearOnly fixed."},"probe":{"attr":"a-unclearOnly","program":"p-unclearOnly"}},
+ {"name":"fixedAll","scope":"NixOS","host":"h1","reviewBy":"2026-12-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove fixedAll.","due":"Review fixedAll.","fixed":"Remove fixedAll fixed."},"probe":{"attr":"a-fixed","program":"p-fixed"}}]
+"""
+}
+
+priv fn workarounds_fixture_h2() -> str {
+    """
+[{"name":"goneAll","scope":"NixOS","host":"h2","reviewBy":"2026-12-01","keeps":[],"obsolete":true,"messages":{"obsolete":"Remove goneAll.","due":"Review goneAll.","fixed":"Remove goneAll fixed."},"probe":null},
+ {"name":"kept","scope":"NixOS","host":"h2","reviewBy":"2026-12-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove kept.","due":"Review kept.","fixed":"Remove kept fixed."},"probe":null},
+ {"name":"dueKept","scope":"NixOS","host":"h2","reviewBy":"2026-01-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove dueKept.","due":"Review dueKept.","fixed":"Remove dueKept fixed."},"probe":null},
+ {"name":"keptUnclear","scope":"NixOS","host":"h2","reviewBy":"2026-12-01","keeps":[],"obsolete":false,"messages":{"obsolete":"Remove keptUnclear.","due":"Review keptUnclear.","fixed":"Remove keptUnclear fixed."},"probe":{"attr":"a-keptUnclear","program":"p-keptUnclear"}}]
+"""
+}
+
+priv fn combined_fixture_entries() -> Vec<kintsugi.kin.WorkaroundEntry> fails { kintsugi.common.Trouble } {
+    let entries = kintsugi.kin.parse_host_workarounds("h1", workarounds_fixture_h1())?
+    for entry in kintsugi.kin.parse_host_workarounds("h2", workarounds_fixture_h2())? {
+        entries.push(entry.clone())
+    }
+    entries
+}
+
+priv fn fixture_fixed() -> Vec<kintsugi.kin.FixedProbe> {
+    [
+        kintsugi.kin.FixedProbe {
+            name: "fixedAll",
+            host: "h1",
+            attr: "a-fixed",
+            program: "p-fixed",
+        },
+    ]
+}
+
+priv fn fixture_unclear() -> Vec<kintsugi.kin.UnclearProbe> {
+    [
+        kintsugi.kin.UnclearProbe {
+            name: "unclearOnly",
+            scope: "NixOS",
+            text: "unclearOnly: its test failed with status 2 before it could tell",
+        },
+        kintsugi.kin.UnclearProbe {
+            name: "keptUnclear",
+            scope: "NixOS",
+            text: "keptUnclear: its test failed with status 2 before it could tell",
+        },
+    ]
+}
+
+test "workarounds --json matches all six fixture cases from checks/workarounds.nix" {
+    let rendered = kintsugi.kin.format_workarounds(kintsugi.kin.WorkaroundsReportInput {
+        entries: combined_fixture_entries()?,
+        today: "2026-06-15",
+        fixed: fixture_fixed(),
+        unclear: fixture_unclear(),
+        mode: .TestedJson,
+        any_host_read: true,
+        host_errors: [],
+    })
+    let doc = std.json.Doc.parse(rendered)?
+    let root = doc.root()
+    assert root.is_array()
+    assert root.len() == 5
+
+    let names: Vec<str> = []
+    let acts: Map<str, Vec<str>> = Map.new()
+    let it = root.elems()
+    while it.next(root) is .Some(item) {
+        let name = if item.get("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+        names.push(name.clone())
+        let act_list: Vec<str> = []
+        if item.get("act") is .Some(act_node) {
+            let ait = act_node.elems()
+            while ait.next(act_node) is .Some(line) {
+                act_list.push(line.as_str() ?? "")
+            }
+        }
+        acts.insert(name, move act_list)
+    }
+    names.sort()
+    assert names == ["dueKept", "fixedAll", "goneAll", "keptUnclear", "unclearOnly"]
+
+    let gone_act = acts.lookup("goneAll") ?? []
+    assert gone_act == ["Remove goneAll."]
+
+    let fixed_act = acts.lookup("fixedAll") ?? []
+    assert fixed_act == ["Remove fixedAll fixed."]
+
+    let unclear_only_act = acts.lookup("unclearOnly") ?? []
+    assert unclear_only_act == ["unclearOnly: its test failed with status 2 before it could tell"]
+
+    let kept_unclear_act = acts.lookup("keptUnclear") ?? []
+    assert kept_unclear_act.len() == 2
+    assert kept_unclear_act[0].contains("Keep its code while any host needs it")
+    assert kept_unclear_act[1].contains("its test failed with status 2")
+
+    let due_kept_act = acts.lookup("dueKept") ?? []
+    assert due_kept_act.len() == 2
+    assert due_kept_act[0].contains("Keep its code while any host needs it")
+    assert due_kept_act[0].contains("Review dueKept.")
+    assert due_kept_act[1] == "Remove dueKept."
+}
+
+test "workarounds human-readable mode shows kept note, probes, and unclear section" {
+    let rendered = kintsugi.kin.format_workarounds(kintsugi.kin.WorkaroundsReportInput {
+        entries: combined_fixture_entries()?,
+        today: "2026-06-15",
+        fixed: fixture_fixed(),
+        unclear: fixture_unclear(),
+        mode: .Tested,
+        any_host_read: true,
+        host_errors: [],
+    })
+    assert rendered.starts_with("6 workarounds, soonest review first:\n")
+    assert rendered.contains("  2026-01-01 dueKept (h1, h2), names no need\n")
+    assert rendered.contains("  2026-12-01 fixedAll (h1), names no need, tested\n")
+    assert rendered.contains("  2026-12-01 kept (h1, h2), names no need\n")
+    assert rendered.contains("\nAct on these:\n")
+    assert rendered.contains("  Workaround `kept` is no longer needed on h1, but still is on h2. Keep its code while any host needs it.\n")
+    assert rendered.contains("\nTests that could not tell whether the workaround is still needed. Fix the test: exit 0 means it still breaks, 1 means it no longer does.\n")
+    assert rendered.contains("  unclearOnly: its test failed with status 2 before it could tell\n")
+}
+
+test "workarounds review-date boundary and scope disambiguation" {
+    let h1_raw = """
+[{"name":"pin","scope":"NixOS","reviewBy":"2026-06-15","keeps":"photos","obsolete":false,"messages":{"obsolete":"obs-sys","due":"due-sys","fixed":"fix-sys"},"probe":{"attr":"a1","program":"p1"}},
+ {"name":"pin","scope":"Home Manager user alice","reviewBy":"2026-06-16","keeps":null,"obsolete":false,"messages":{"obsolete":"obs-hm","due":"due-hm","fixed":"fix-hm"},"probe":null}]
+"""
+    let entries = kintsugi.kin.parse_host_workarounds("h1", h1_raw)?
+    let list_out = kintsugi.kin.format_workarounds(kintsugi.kin.WorkaroundsReportInput {
+        entries: entries.clone(),
+        today: "2026-06-15",
+        fixed: [],
+        unclear: [],
+        mode: .List,
+        any_host_read: true,
+        host_errors: [],
+    })
+    let expected = """
+2 workarounds, soonest review first:
+  2026-06-15 pin (h1) [NixOS], keeps photos, has a test
+  2026-06-16 pin (h1) [Home Manager user alice], names no need
+
+Act on these:
+  due-sys
+
+"""
+    assert list_out == expected
+
+    let before_due = kintsugi.kin.format_workarounds(kintsugi.kin.WorkaroundsReportInput {
+        entries,
+        today: "2026-06-14",
+        fixed: [],
+        unclear: [],
+        mode: .List,
+        any_host_read: true,
+        host_errors: [],
+    })
+    assert before_due.contains("None is past its review date or known to be unneeded.\n")
+}
+
+priv struct ScriptedWorkaroundsEnv {
+    hosts_outcome: kintsugi.kin.HostListOutcome
+    workarounds_by_host: Map<str, kintsugi.kin.RawEvalOutcome>
+    probe_outcomes: Map<str, kintsugi.kin.ProbeOutcome>
+    today: str
+}
+
+layer ScriptedWorkarounds(move env: ScriptedWorkaroundsEnv):
+    kintsugi.kin.NixEval,
+    kintsugi.kin.ProbeRunner,
+    kintsugi.kin.Today {
+    fn flake_hosts(_flake_ref: str) -> kintsugi.kin.HostListOutcome {
+        env.hosts_outcome.clone()
+    }
+    fn host_components(_flake_ref: str, _host: str) -> kintsugi.kin.RawEvalOutcome {
+        .Failed { stderr: "" }
+    }
+    fn host_workarounds(_flake_ref: str, host: str) -> kintsugi.kin.RawEvalOutcome {
+        env.workarounds_by_host.lookup(host) ?? .Failed { stderr: "error: missing host $host" }
+    }
+    fn run_probe(_root: str, host: str, attr: str, _program: str) -> kintsugi.kin.ProbeOutcome {
+        env.probe_outcomes.lookup("$host:$attr") ?? .StillBreaks
+    }
+    fn ymd() -> str {
+        env.today.clone()
+    }
+}
+
+test "run_workarounds runs probes, handles build/exit outcomes, and exits 1 on unreadable host in --json" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let by_host: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        by_host.insert("h1", .Evaluated { json: workarounds_fixture_h1() })
+        by_host.insert("h2", .Evaluated { json: workarounds_fixture_h2() })
+        let probes: Map<str, kintsugi.kin.ProbeOutcome> = Map.new()
+        probes.insert("h1:a-fixed", .Fixed)
+        probes.insert("h1:a-unclearOnly", .FailedWithStatus { code: 2 })
+        probes.insert("h2:a-keptUnclear", .BuildFailed { stderr: "error: probe failed to build" })
+        let env = ScriptedWorkaroundsEnv {
+            hosts_outcome: .Hosts { hosts: ["h1", "h2"] },
+            workarounds_by_host: by_host,
+            probe_outcomes: probes,
+            today: "2026-06-15",
+        }
+        let res = provide { ScriptedWorkarounds(move env) } {
+            kintsugi.kin.run_workarounds("/repo", .TestedJson)
+        }
+        assert res.exit_code == 0
+        assert res.stderr.is_empty()
+        assert res.stdout.contains("keptUnclear: its test does not build: error: probe failed to build")
+        assert res.stdout.contains("Remove fixedAll fixed.")
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let by_host: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        by_host.insert("h1", .Failed { stderr: "error: broken host" })
+        let env_json = ScriptedWorkaroundsEnv {
+            hosts_outcome: .Hosts { hosts: ["h1"] },
+            workarounds_by_host: by_host.clone(),
+            probe_outcomes: Map.new(),
+            today: "2026-06-15",
+        }
+        let json_res = provide { ScriptedWorkarounds(move env_json) } {
+            kintsugi.kin.run_workarounds("/repo", .TestedJson)
+        }
+        assert json_res.exit_code == 1
+        assert json_res.stdout.is_empty()
+        assert json_res.stderr == "The workarounds of h1 could not be read, though it may still build: error: broken host\n"
+
+        let env_list = ScriptedWorkaroundsEnv {
+            hosts_outcome: .Hosts { hosts: ["h1"] },
+            workarounds_by_host: by_host,
+            probe_outcomes: Map.new(),
+            today: "2026-06-15",
+        }
+        let list_res = provide { ScriptedWorkarounds(move env_list) } {
+            kintsugi.kin.run_workarounds("/repo", .List)
+        }
+        assert list_res.exit_code == 0
+        assert list_res.stdout == "The workarounds of h1 could not be read, though it may still build: error: broken host\n"
+    }
+}
+
+test "run_workarounds handles missing flake, eval failure, empty hosts, and empty json output" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let missing_json = provide {
+            ScriptedWorkarounds(ScriptedWorkaroundsEnv {
+                hosts_outcome: .Hosts { hosts: [] },
+                workarounds_by_host: Map.new(),
+                probe_outcomes: Map.new(),
+                today: "2026-06-15",
+            })
+        } {
+            kintsugi.kin.run_workarounds("/repo", .TestedJson)
+        }
+        assert missing_json.exit_code == 1
+        assert missing_json.stderr == "No NixOS hosts, so no workarounds to show.\n"
+
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let eval_fail = provide {
+            ScriptedWorkarounds(ScriptedWorkaroundsEnv {
+                hosts_outcome: .EvalFailed,
+                workarounds_by_host: Map.new(),
+                probe_outcomes: Map.new(),
+                today: "2026-06-15",
+            })
+        } {
+            kintsugi.kin.run_workarounds("/repo", .List)
+        }
+        assert eval_fail.exit_code == 0
+        assert eval_fail.stdout == "The flake does not evaluate, so its workarounds are unknown. nix eval .#nixosConfigurations shows why.\n"
+
+        let by_host: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        by_host.insert("h1", .Evaluated { json: "[]" })
+        let empty_json = provide {
+            ScriptedWorkarounds(ScriptedWorkaroundsEnv {
+                hosts_outcome: .Hosts { hosts: ["h1"] },
+                workarounds_by_host: by_host.clone(),
+                probe_outcomes: Map.new(),
+                today: "2026-06-15",
+            })
+        } {
+            kintsugi.kin.run_workarounds("/repo", .TestedJson)
+        }
+        assert empty_json.exit_code == 0
+        assert empty_json.stdout == "[]\n"
+
+        let empty_list = provide {
+            ScriptedWorkarounds(ScriptedWorkaroundsEnv {
+                hosts_outcome: .Hosts { hosts: ["h1"] },
+                workarounds_by_host: by_host.clone(),
+                probe_outcomes: Map.new(),
+                today: "2026-06-15",
+            })
+        } {
+            kintsugi.kin.run_workarounds("/repo", .List)
+        }
+        assert empty_list.exit_code == 0
+        assert empty_list.stdout.contains("0 workarounds, soonest review first:\n")
+        assert empty_list.stdout.contains("None is past its review date or known to be unneeded.\n")
+
+        let mixed_by_host: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        mixed_by_host.insert("h1", .Evaluated { json: "[]" })
+        mixed_by_host.insert("h2", .Failed { stderr: "error: broken host" })
+        let mixed_list = provide {
+            ScriptedWorkarounds(ScriptedWorkaroundsEnv {
+                hosts_outcome: .Hosts { hosts: ["h1", "h2"] },
+                workarounds_by_host: mixed_by_host,
+                probe_outcomes: Map.new(),
+                today: "2026-06-15",
+            })
+        } {
+            kintsugi.kin.run_workarounds("/repo", .List)
+        }
+        assert mixed_list.exit_code == 0
+        assert mixed_list.stdout.contains("The workarounds of h2 could not be read, though it may still build: error: broken host\n")
+        assert mixed_list.stdout.contains("0 workarounds, soonest review first:\n")
+    }
+}

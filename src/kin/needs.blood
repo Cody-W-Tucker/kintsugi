@@ -1,0 +1,183 @@
+namespace kintsugi.kin
+
+priv struct MergedNeed {
+    name: str
+    experience: str
+    part_of: Option<str>
+    components: Vec<str>
+}
+
+priv struct CycleSeed {
+    name: str
+    reach_count: u64
+}
+
+priv fn indent_str(depth: u64) -> str {
+    let out = ""
+    for _ in 0..depth {
+        out.push("  ")
+    }
+    out
+}
+
+priv fn merge_needs(entries: [HostNeed]) -> Vec<MergedNeed> {
+    let names: Vec<str> = []
+    for entry in entries {
+        names.push(entry.name.clone())
+    }
+    let sorted_names = dedup_sorted(move names)
+    let merged: Vec<MergedNeed> = []
+    for name in sorted_names {
+        let part_ofs: Vec<str> = []
+        let experiences: Vec<str> = []
+        let components: Vec<str> = []
+        for entry in entries {
+            if entry.name == name {
+                if entry.part_of is .Some(parent) {
+                    part_ofs.push(parent.clone())
+                }
+                experiences.push(entry.experience.clone())
+                for comp in entry.components {
+                    components.push("${entry.host}: $comp")
+                }
+            }
+        }
+        let unique_parts = dedup_sorted(move part_ofs)
+        let unique_exps = dedup_sorted(move experiences)
+        let exp = std.text.join(unique_exps, " / ")
+        let experience = if unique_parts.len() > 1 {
+            "$exp [partOf differs: ${std.text.join(unique_parts, ", ")}]"
+        } else {
+            exp
+        }
+        let part_of: Option<str> = if unique_parts.len() == 1 {
+            .Some(unique_parts[0].clone())
+        } else {
+            .None
+        }
+        merged.push(MergedNeed {
+            name: name.clone(),
+            experience,
+            part_of,
+            components,
+        })
+    }
+    merged
+}
+
+priv fn closure_from(needs: [MergedNeed], seeds: [str]) -> Set<str> {
+    let reached: Set<str> = Set.new()
+    for seed in seeds {
+        let _ = reached.insert(seed.clone())
+    }
+    loop {
+        let added = false
+        for need in needs {
+            if need.part_of is .Some(parent) {
+                if reached.contains(parent) && !reached.contains(need.name) {
+                    let _ = reached.insert(need.name.clone())
+                    added = true
+                }
+            }
+        }
+        if !added {
+            break
+        }
+    }
+    reached
+}
+
+priv fn show_node(
+    needs: [MergedNeed],
+    by_name: Map<str, u64>,
+    name: str,
+    depth: u64,
+    seen: [str],
+    mut lines: Vec<str>,
+) {
+    for prev in seen {
+        if prev == name {
+            lines.push("${indent_str(depth)}$name: (cycle)")
+            return
+        }
+    }
+    let idx = by_name.lookup(name) ?? return
+    let node = needs[idx]
+    lines.push("${indent_str(depth)}${node.name}: ${node.experience}")
+    let child_indent = indent_str(depth + 1)
+    for comp in node.components {
+        lines.push("$child_indent- $comp")
+    }
+    let next_seen: Vec<str> = []
+    for prev in seen {
+        next_seen.push(prev.clone())
+    }
+    next_seen.push(name.clone())
+    for child in needs {
+        if child.part_of is .Some(parent) {
+            if parent == name {
+                show_node(needs, by_name, child.name, depth + 1, next_seen.view_of(), mut lines)
+            }
+        }
+    }
+}
+
+pub fn render_needs_tree(entries: [HostNeed], top: str) -> Vec<str> {
+    let needs = merge_needs(entries)
+    let by_name: Map<str, u64> = Map.new()
+    for i in 0..needs.len() {
+        by_name.insert(needs[i].name.clone(), i)
+    }
+    let lines: Vec<str> = []
+    if !top.is_empty() {
+        if by_name.contains(top) {
+            show_node(needs.view_of(), by_name, top, 0, [], mut lines)
+        } else {
+            lines.push("No need is named $top. kin needs lists them all.")
+        }
+        return lines
+    }
+    let tops: Vec<str> = []
+    for need in needs {
+        let is_top = match need.part_of {
+            .None => true,
+            .Some(parent) => !by_name.contains(parent),
+        }
+        if is_top {
+            tops.push(need.name.clone())
+        }
+    }
+    for root in tops {
+        show_node(needs.view_of(), by_name, root, 0, [], mut lines)
+    }
+    let done = closure_from(needs.view_of(), tops.view_of())
+    let rest: Vec<CycleSeed> = []
+    for need in needs {
+        if !done.contains(need.name) {
+            let reach = closure_from(needs.view_of(), [need.name.clone()])
+            rest.push(CycleSeed {
+                name: need.name.clone(),
+                reach_count: reach.len(),
+            })
+        }
+    }
+    rest.sort_by(|a: CycleSeed, b: CycleSeed| -> Ordering {
+        if a.reach_count > b.reach_count {
+            .Less
+        } else if a.reach_count < b.reach_count {
+            .Greater
+        } else {
+            std.text.cmp(a.name, b.name)
+        }
+    })
+    for seed in rest {
+        if !done.contains(seed.name) {
+            show_node(needs.view_of(), by_name, seed.name, 0, [], mut lines)
+            let reached = closure_from(needs.view_of(), [seed.name.clone()])
+            for item in reached.items_view() {
+                let _ = done.insert(item.clone())
+            }
+        }
+    }
+    lines
+}

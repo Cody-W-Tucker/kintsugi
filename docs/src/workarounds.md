@@ -35,7 +35,7 @@ flowchart TB
 | --- | --- | --- |
 | Workaround entries | Builds warn on obsolete, due, or undeclared-need entries | [nix/workarounds.nix](../../nix/workarounds.nix) |
 | Per-host reading | Each host's and user's entries, messages, and probe programs | [nix/kin/workarounds.nix](../../nix/kin/workarounds.nix) |
-| Listing | Groups entries by name and scope across hosts, soonest review first | [nix/kin/workarounds.jq](../../nix/kin/workarounds.jq) |
+| Listing | Groups entries by name and scope across hosts, soonest review first; Blood lists and tests beside the shell program until the final wiring | [src/kin/workarounds.blood](../../src/kin/workarounds.blood), [nix/kin/workarounds.jq](../../nix/kin/workarounds.jq) |
 | Workarounds objective | When `flake.lock` changes, counts entries to act on from the newest commit of `agent.directory`; above zero it alerts like any objective | [nix/kintsugi.nix](../../nix/kintsugi.nix), [nix/escalate/workarounds.sh](../../nix/escalate/workarounds.sh), [src/probes/](../../src/probes/) |
 | Skill | How an agent declares, tests, and removes a workaround | [skills/kintsugi-workarounds/](../../skills/kintsugi-workarounds/) |
 

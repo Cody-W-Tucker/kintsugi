@@ -1,0 +1,404 @@
+namespace kintsugi.kin
+
+pub struct HostNeed {
+    pub host: str
+    pub name: str
+    pub experience: str
+    pub part_of: Option<str>
+    pub components: Vec<str>
+    pub watched: bool
+}
+
+pub struct UncoveredComponent {
+    pub component: str
+    pub at: Vec<str>
+}
+
+pub struct MissingComponent {
+    pub need: str
+    pub component: str
+}
+
+pub struct HostCoverage {
+    pub components: u64
+    pub names: Vec<str>
+    pub needs: Vec<HostNeed>
+    pub uncovered: Vec<UncoveredComponent>
+    pub missing: Vec<MissingComponent>
+}
+
+pub struct WorkaroundMessages {
+    pub obsolete: str
+    pub due: str
+    pub fixed: str
+}
+
+pub struct WorkaroundProbe {
+    pub attr: str
+    pub program: str
+}
+
+pub struct WorkaroundEntry {
+    pub host: str
+    pub name: str
+    pub scope: str
+    pub review_by: str
+    pub keeps: Vec<str>
+    pub obsolete: bool
+    pub messages: WorkaroundMessages
+    pub probe: Option<WorkaroundProbe>
+}
+
+pub struct FixedProbe {
+    pub name: str
+    pub host: str
+    pub attr: str
+    pub program: str
+}
+
+pub struct UnclearProbe {
+    pub name: str
+    pub scope: str
+    pub text: str
+}
+
+pub struct ProbeTarget {
+    pub name: str
+    pub scope: str
+    pub host: str
+    pub attr: str
+    pub program: str
+}
+
+pub enum HostListOutcome {
+    Hosts { hosts: Vec<str> }
+    EvalFailed
+}
+
+pub enum RawEvalOutcome {
+    Evaluated { json: str }
+    Failed { stderr: str }
+}
+
+pub enum ProbeOutcome {
+    StillBreaks
+    Fixed
+    BuildFailed { stderr: str }
+    FailedWithStatus { code: i32 }
+}
+
+pub struct CommandResult {
+    pub stdout: str
+    pub stderr: str
+    pub exit_code: u8
+}
+
+@derive(Copy, Eq, Show)
+pub enum WorkaroundsMode {
+    List
+    Tested
+    TestedJson
+}
+
+pub struct Section {
+    pub heading: str
+    pub lines: Vec<str>
+}
+
+pub fn empty_host_coverage() -> HostCoverage {
+    HostCoverage {
+        components: 0,
+        names: [],
+        needs: [],
+        uncovered: [],
+        missing: [],
+    }
+}
+
+pub fn first_n_chars(text: str, limit: u64) -> str {
+    let end: u64 = 0
+    let count: u64 = 0
+    while end < text.len() && count < limit {
+        let decoded = std.text.decode_char(text, end)
+        end += decoded.len
+        count += 1
+    }
+    text[0..end].clone()
+}
+
+pub fn sha256_hex_16(text: str) -> str {
+    let hex = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))
+    hex[0..16].clone()
+}
+
+pub fn dedup_sorted(move items: Vec<str>) -> Vec<str> {
+    items.sort()
+    let out: Vec<str> = []
+    for item in items {
+        if out.is_empty() || out[out.len() - 1] != item {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+pub fn format_sections(sections: [Section]) -> str {
+    let out = ""
+    for i in 0..sections.len() {
+        if i > 0 {
+            out.push("\n")
+        }
+        out.push(sections[i].heading)
+        out.push("\n")
+        for line in sections[i].lines {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == 11 || b == 12
+}
+
+priv fn trim_leading_ascii_space(text: str) -> str {
+    let start: u64 = 0
+    while start < text.len() && is_ascii_space(text.byte(start)) {
+        start += 1
+    }
+    text[start..text.len()].clone()
+}
+
+priv fn line_has_nix_error(line: str) -> bool {
+    let needle = "error: "
+    let pos: u64 = 0
+    while pos + needle.len() < line.len() {
+        let found = line.find_from(needle, pos) catch {
+            NotFound {} => return false,
+        }
+        let after = found + needle.len()
+        if after < line.len() && (found == 0 || is_ascii_space(line.byte(found - 1))) {
+            return true
+        }
+        pos = found + 1
+    }
+    false
+}
+
+priv fn option_in_line(line: str) -> Option<str> {
+    let close = std.text.rfind(line, "':") catch {
+        NotFound {} => return .None,
+    }
+    let prefix = "while evaluating the option `"
+    let before = line[0..close]
+    let open = std.text.rfind(before, prefix) catch {
+        NotFound {} => return .None,
+    }
+    let start = open + prefix.len()
+    .Some(line[start..close].clone())
+}
+
+pub fn extract_nix_reason(stderr: str) -> str {
+    let last_error = ""
+    let last_option = ""
+    for line in stderr.lines() {
+        if line_has_nix_error(line) {
+            last_error = first_n_chars(trim_leading_ascii_space(line), 300)
+        }
+        if option_in_line(line) is .Some(found) {
+            last_option = found
+        }
+    }
+    let message = if last_error.is_empty() { "nix printed no error" } else { last_error }
+    if last_option.is_empty() {
+        message
+    } else {
+        "$message (reading $last_option)"
+    }
+}
+
+priv fn read_str_list(node: std.json.DocNode) -> Vec<str> fails { kintsugi.common.Trouble } {
+    if !node.is_array() {
+        fail kintsugi.common.trouble("expected JSON array of strings")
+    }
+    let out: Vec<str> = []
+    let it = node.elems()
+    while it.next(node) is .Some(elem) {
+        let value = elem.as_str() ?? fail kintsugi.common.trouble("expected JSON string")
+        out.push(value)
+    }
+    out
+}
+
+priv fn required_field(obj: std.json.DocNode, key: str) -> std.json.DocNode from { obj } fails { kintsugi.common.Trouble } {
+    obj.get(key) ?? fail kintsugi.common.trouble("missing JSON field $key")
+}
+
+priv fn required_str(obj: std.json.DocNode, key: str) -> str fails { kintsugi.common.Trouble } {
+    let field = required_field(obj, key)?
+    field.as_str() ?? fail kintsugi.common.trouble("JSON field $key is not a string")
+}
+
+priv fn parse_need_node(host: str, node: std.json.DocNode) -> HostNeed fails { kintsugi.common.Trouble } {
+    let name = required_str(node, "name")?
+    let experience = required_str(node, "experience")?
+    let part_of: Option<str> = match node.get("partOf") {
+        .Some(p) => if p.is_null() {
+            .None
+        } else {
+            .Some(p.as_str() ?? fail kintsugi.common.trouble("JSON field partOf is not a string or null"))
+        },
+        .None => .None,
+    }
+    let components = match node.get("components") {
+        .Some(c) => read_str_list(c)?,
+        .None => [],
+    }
+    let watched = match node.get("watched") {
+        .Some(w) => w.as_bool() ?? false,
+        .None => false,
+    }
+    HostNeed {
+        host: host.clone(),
+        name,
+        experience,
+        part_of,
+        components,
+        watched,
+    }
+}
+
+pub fn parse_host_coverage(host: str, raw: str) -> HostCoverage fails { kintsugi.common.Trouble } {
+    let doc = std.json.Doc.parse(raw) catch {
+        std.json.Bad { .. } => fail kintsugi.common.trouble("invalid host coverage JSON"),
+    }
+    let root = doc.root()
+    if !root.is_object() {
+        fail kintsugi.common.trouble("host coverage JSON is not an object")
+    }
+    let components = match root.get("components") {
+        .Some(c) => c.as_u64() ?? fail kintsugi.common.trouble("components is not a number"),
+        .None => 0,
+    }
+    let names = match root.get("names") {
+        .Some(n) => read_str_list(n)?,
+        .None => [],
+    }
+    let needs: Vec<HostNeed> = []
+    if root.get("needs") is .Some(needs_node) {
+        if !needs_node.is_array() {
+            fail kintsugi.common.trouble("needs is not an array")
+        }
+        let it = needs_node.elems()
+        while it.next(needs_node) is .Some(elem) {
+            needs.push(parse_need_node(host, elem)?)
+        }
+    }
+    let uncovered: Vec<UncoveredComponent> = []
+    if root.get("uncovered") is .Some(unc_node) {
+        if !unc_node.is_array() {
+            fail kintsugi.common.trouble("uncovered is not an array")
+        }
+        let it = unc_node.elems()
+        while it.next(unc_node) is .Some(elem) {
+            let component = required_str(elem, "component")?
+            let at = read_str_list(required_field(elem, "at")?)?
+            uncovered.push(UncoveredComponent { component, at })
+        }
+    }
+    let missing: Vec<MissingComponent> = []
+    if root.get("missing") is .Some(miss_node) {
+        if !miss_node.is_array() {
+            fail kintsugi.common.trouble("missing is not an array")
+        }
+        let it = miss_node.elems()
+        while it.next(miss_node) is .Some(elem) {
+            let need = required_str(elem, "need")?
+            let component = required_str(elem, "component")?
+            missing.push(MissingComponent { need, component })
+        }
+    }
+    HostCoverage {
+        components,
+        names,
+        needs,
+        uncovered,
+        missing,
+    }
+}
+
+priv fn parse_keeps(node: std.json.DocNode) -> Vec<str> fails { kintsugi.common.Trouble } {
+    if node.is_null() {
+        return []
+    }
+    if node.as_str() is .Some(single) {
+        return [single]
+    }
+    if node.is_array() {
+        return read_str_list(node)?
+    }
+    fail kintsugi.common.trouble("workaround keeps field has unexpected type")
+}
+
+priv fn parse_workaround_node(host: str, node: std.json.DocNode) -> WorkaroundEntry fails { kintsugi.common.Trouble } {
+    let entry_host = if !host.is_empty() {
+        host.clone()
+    } else {
+        required_str(node, "host")?
+    }
+    let name = required_str(node, "name")?
+    let scope = required_str(node, "scope")?
+    let review_by = required_str(node, "reviewBy")?
+    let keeps = match node.get("keeps") {
+        .Some(k) => parse_keeps(k)?,
+        .None => [],
+    }
+    let obsolete = match node.get("obsolete") {
+        .Some(o) => o.as_bool() ?? fail kintsugi.common.trouble("workaround obsolete is not a bool"),
+        .None => false,
+    }
+    let msg_node = required_field(node, "messages")?
+    let messages = WorkaroundMessages {
+        obsolete: required_str(msg_node, "obsolete")?,
+        due: required_str(msg_node, "due")?,
+        fixed: required_str(msg_node, "fixed")?,
+    }
+    let probe: Option<WorkaroundProbe> = match node.get("probe") {
+        .Some(p) => if p.is_null() {
+            .None
+        } else {
+            .Some(WorkaroundProbe {
+                attr: required_str(p, "attr")?,
+                program: required_str(p, "program")?,
+            })
+        },
+        .None => .None,
+    }
+    WorkaroundEntry {
+        host: entry_host,
+        name,
+        scope,
+        review_by,
+        keeps,
+        obsolete,
+        messages,
+        probe,
+    }
+}
+
+pub fn parse_host_workarounds(host: str, raw: str) -> Vec<WorkaroundEntry> fails { kintsugi.common.Trouble } {
+    let doc = std.json.Doc.parse(raw) catch {
+        std.json.Bad { .. } => fail kintsugi.common.trouble("invalid host workarounds JSON"),
+    }
+    let root = doc.root()
+    if !root.is_array() {
+        fail kintsugi.common.trouble("host workarounds JSON is not an array")
+    }
+    let out: Vec<WorkaroundEntry> = []
+    let it = root.elems()
+    while it.next(root) is .Some(elem) {
+        out.push(parse_workaround_node(host, elem)?)
+    }
+    out
+}

@@ -1,0 +1,205 @@
+namespace kintsugi.kin
+
+const USAGE: str = """
+Usage: kin coverage [--changed]
+       kin needs [NAME]
+       kin workarounds [--test [--json]]
+
+Compare what runs on each machine with what people rely on it for.
+
+A component is something a host has because someone outside the project uses
+it: a service a phone reaches, a package a person runs, a timer. A need covers
+it when it says why it is there, in a kintsugi.needs entry. Every NixOS host
+of the flake and its Home Manager users are read from evaluation.
+
+`coverage` lists each host's uncovered components, which no need explains, and
+the needs with a missing component, which the host no longer has, and the
+unwatched needs, which have no objective or alert of their own.
+
+`coverage --changed` compares every host with the merge base of the upstream
+branch, when .nix files or flake.lock changed since it: it lists the uncovered
+components the change adds, and the needs it leaves with a missing component.
+Only the person knows why a component is there, so ask them about each one.
+
+`needs` prints every host's needs as a tree: each need with its experience,
+the components that serve it on each host, and its parts beneath it. NAME
+shows one need and its parts.
+
+`workarounds` lists every host's kintsugi.workarounds entries by review date,
+measured against today, with the need each one keeps, and gives the removal
+steps for each one that is past its review date or no longer needed. `--test`
+also builds and runs each workaround's probe, which can take minutes. `--json`
+prints only the entries to act on (past their review date, no longer needed on
+any host, or whose test could not tell), for a script, and exits 1 when any
+host's entries could not be read.
+
+The others are reports: they always exit 0.
+
+"""
+
+pub enum Command {
+    Help
+    Coverage
+    CoverageChanged
+    Needs { top: str }
+    Workarounds { mode: WorkaroundsMode }
+}
+
+pub fn parse_args(args: [str]) -> Option<Command> {
+    if args.is_empty() {
+        return .None
+    }
+    match args[0] {
+        "-h" | "--help" | "help" => .Some(.Help),
+        "coverage" => {
+            if args.len() == 1 {
+                .Some(.Coverage)
+            } else if args.len() == 2 {
+                match args[1] {
+                    "-h" | "--help" => .Some(.Help),
+                    "--changed" => .Some(.CoverageChanged),
+                    _ => .None,
+                }
+            } else {
+                .None
+            }
+        },
+        "needs" => {
+            if args.len() == 1 {
+                .Some(.Needs { top: "" })
+            } else if args.len() == 2 {
+                match args[1] {
+                    "-h" | "--help" => .Some(.Help),
+                    arg => if arg.starts_with("-") {
+                        .None
+                    } else {
+                        .Some(.Needs { top: arg.clone() })
+                    },
+                }
+            } else {
+                .None
+            }
+        },
+        "workarounds" => {
+            if args.len() == 1 {
+                .Some(.Workarounds { mode: .List })
+            } else if args.len() == 2 {
+                match args[1] {
+                    "-h" | "--help" => .Some(.Help),
+                    "--test" => .Some(.Workarounds { mode: .Tested }),
+                    _ => .None,
+                }
+            } else if args.len() == 3 && args[1] == "--test" && args[2] == "--json" {
+                .Some(.Workarounds { mode: .TestedJson })
+            } else {
+                .None
+            }
+        },
+        _ => .None,
+    }
+}
+
+priv fn write_output(text: str) needs { std.sys.Stdio } fails { kintsugi.common.Trouble } {
+    if !text.is_empty() {
+        std.sys.Stdio.write_out(text) catch {
+            std.sys.IoError { .. } => fail kintsugi.common.trouble("could not write to standard output"),
+        }
+    }
+}
+
+priv fn write_stderr_text(text: str) needs { std.sys.Stdio } {
+    if !text.is_empty() {
+        if text.ends_with("\n") {
+            std.sys.Stdio.eprintln(text[0..(text.len() - 1)].clone())
+        } else {
+            std.sys.Stdio.eprintln(text)
+        }
+    }
+}
+
+priv struct DispatchContext {
+    root: str
+    coverage_nix: str
+    workarounds_nix: str
+}
+
+priv fn dispatch_context() -> DispatchContext needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kintsugi.common.Trouble } {
+    DispatchContext {
+        root: kintsugi.kin.live.resolve_repo_root()?,
+        coverage_nix: kintsugi.common.optional_env("KIN_COVERAGE_NIX") ?? "",
+        workarounds_nix: kintsugi.common.optional_env("KIN_WORKAROUNDS_NIX") ?? "",
+    }
+}
+
+priv fn dispatch(cmd: Command) -> CommandResult needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.tasks.Tasks,
+} fails { kintsugi.common.Trouble } {
+    match cmd {
+        .Help => CommandResult { stdout: USAGE, stderr: "", exit_code: 0 },
+        .Coverage => {
+            let ctx = dispatch_context()?
+            provide { kintsugi.kin.live.LiveNixEval(ctx.coverage_nix.clone(), ctx.workarounds_nix.clone()) } {
+                run_coverage(ctx.root)
+            }
+        },
+        .CoverageChanged => {
+            let ctx = dispatch_context()?
+            let cache_dir = kintsugi.kin.live.optional_coverage_cache_dir(ctx.root.clone(), ctx.coverage_nix.clone())
+            provide {
+                kintsugi.kin.live.LiveNixEval(ctx.coverage_nix.clone(), ctx.workarounds_nix.clone()),
+                kintsugi.kin.live.LiveGit(),
+            } {
+                run_coverage_changed(ctx.root, cache_dir)
+            }
+        },
+        .Needs { top } => {
+            let ctx = dispatch_context()?
+            provide { kintsugi.kin.live.LiveNixEval(ctx.coverage_nix.clone(), ctx.workarounds_nix.clone()) } {
+                run_needs(ctx.root, top)
+            }
+        },
+        .Workarounds { mode } => {
+            let ctx = dispatch_context()?
+            provide {
+                kintsugi.kin.live.LiveNixEval(ctx.coverage_nix.clone(), ctx.workarounds_nix.clone()),
+                kintsugi.kin.live.LiveProbeRunner(),
+                kintsugi.kin.live.LiveToday(),
+            } {
+                run_workarounds(ctx.root, mode)
+            }
+        },
+    }
+}
+
+pub fn run_cli(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.tasks.Tasks,
+} {
+    let .Some(cmd) = parse_args(args) else {
+        write_stderr_text(USAGE)
+        return 2
+    }
+    let result = dispatch(cmd) catch {
+        kintsugi.common.Trouble { message } => {
+            std.sys.Stdio.eprintln("kin: $message")
+            return 1
+        },
+    }
+    write_output(result.stdout) catch {
+        kintsugi.common.Trouble { message } => {
+            std.sys.Stdio.eprintln("kin: $message")
+            return 1
+        },
+    }
+    write_stderr_text(result.stderr)
+    result.exit_code
+}
