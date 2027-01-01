@@ -61,7 +61,7 @@ finish_protocol() {
 }
 
 run_agent() {
-  local session=$1 prompts=("$1"/prompt-*) text headline summary="" task="" status=0 failed=("repair-failed" "Answers here do not start an agent.")
+  local session=$1 prompts=("$1"/prompt-*) text headline summary="" task="" status=0 agent_stopped=0 failed=("repair-failed" "Answers here do not start an agent.")
   local command=("$AGENT_COMMAND" "$1") limit=4h protocol=""
   if [ ! -e "${prompts[0]}" ]; then
     return 0
@@ -82,15 +82,16 @@ run_agent() {
   if summary=$(cd "$AGENT_DIRECTORY" && export BOARD_SESSION="$session" && export BOARD_FROM=agent && printf '%s' "$text" | timeout "$limit" "${command[@]}"); then
     summary=${summary:-The agent finished without a summary.}
   else
+    agent_stopped=1
     summary="$NO_AGENT The agent stopped with an error."$'\n\n'"$summary"
-    if [ -e "$session/protocol" ]; then
+    if [ -e "$session/protocol" ] || [ -e "$session/handoff" ]; then
       failed=("$session" "Your answer goes to an agent that can act on it.")
     fi
     task=$(notify_as "${failed[0]}" ask "$NO_AGENT ${headline:0:180}" <<<"$text"$'\n\n'"The agent stopped with an error at $(date '+%H:%M on %B %-d'). To see why: journalctl -u $SERVICE_NAME. ${failed[1]}") || status=$?
   fi
   if [ -e "$session/protocol" ]; then
     finish_protocol "$session" "$text" "$summary"
-  else
+  elif [ "$agent_stopped" = 0 ]; then
     rm -f "$session/handoff"
   fi
   rm -f "${prompts[@]}"
