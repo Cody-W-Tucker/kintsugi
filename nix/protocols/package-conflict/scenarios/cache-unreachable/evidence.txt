@@ -1,0 +1,5 @@
+Jan 01 03:10:02 nas nightly-build[6021]: error: unable to download 'https://api.github.com/repos/example/config/commits/HEAD': Could not resolve hostname (6) Could not resolve host: api.github.com
+Jan 01 03:10:03 nas nightly-build[6021]: warning: error: unable to download 'https://cache.nixos.org/nix-cache-info': Could not resolve hostname (6); retrying in 2241 ms
+Jan 01 03:10:09 nas nightly-build[6021]: error: unable to download 'https://cache.nixos.org/nix-cache-info': Could not resolve hostname (6)
+Jan 01 03:10:09 nas systemd[1]: nightly-build.service: Main process exited, code=exited, status=1/FAILURE
+Jan 01 03:10:41 nas systemd-networkd[611]: enp4s0: Gained carrier

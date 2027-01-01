@@ -1,0 +1,7 @@
+Jan 01 03:08:11 nas nightly-build[4410]: Building nas from github:example/config?rev=1111111111111111111111111111111111111111
+Jan 01 03:08:12 nas nightly-build[4410]: warning: download speed below 500 KiB/s from 'https://cache.nixos.org', continuing
+Jan 01 03:09:57 nas nightly-build[4410]: error:
+Jan 01 03:09:57 nas nightly-build[4410]:        Failed assertions:
+Jan 01 03:09:57 nas nightly-build[4410]:        - The option definition `services.photoprism.passwordFile' in `/nix/store/src/modules/photos.nix' no longer has any effect; please remove it.
+Jan 01 03:09:57 nas nightly-build[4410]:        Use services.photoprism.credentials instead.
+Jan 01 03:09:57 nas systemd[1]: nightly-build.service: Main process exited, code=exited, status=1/FAILURE

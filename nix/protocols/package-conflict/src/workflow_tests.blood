@@ -1,0 +1,155 @@
+namespace package_conflict.tests
+
+const OLD: str = "1111111111111111111111111111111111111111"
+const NEW: str = "2222222222222222222222222222222222222222"
+const THIRD: str = "3333333333333333333333333333333333333333"
+
+/// What the scripted agent and machine answer. The last status repeats.
+pub struct Script {
+    diagnosis: str = "DIAGNOSIS: package-conflict"
+    repair: str = "MERGED: 2222222222222222222222222222222222222222"
+    statuses: Vec<package_conflict.Status>
+    heads: Vec<str> = ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"]
+    contained: Vec<str> = []
+}
+
+priv struct State {
+    script: Script
+    calls: Vec<str>
+    readings: u64 = 0
+    heads_read: u64 = 0
+}
+
+/// The operations that reached the agent, the system or the person, in order.
+service Journal {
+    fn calls() -> str;
+}
+
+priv fn begin(move script: Script) -> std.sync.Shared<std.sync.Mutex<State>> {
+    std.sync.Shared.new_mutex<State>(State { script: move script, calls: [] })
+}
+
+priv fn note(state: std.sync.Shared<std.sync.Mutex<State>>, call: str) {
+    std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| {
+        st.calls.push(call.clone())
+    })
+}
+
+layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
+    let state: std.sync.Shared<std.sync.Mutex<State>> =
+        begin(move script)
+    fn status() -> package_conflict.Status {
+        std.sync.Shared.with_mutex<State, package_conflict.Status>(state, |mut st: State| -> package_conflict.Status {
+            let last = st.script.statuses.len() - 1
+            let at = if st.readings < last { st.readings } else { last }
+            st.readings += 1
+            st.script.statuses[at]
+        })
+    }
+    fn evidence() -> str { "log" }
+    fn diagnose(_evidence: str, _report: str) -> str {
+        note(state, "diagnose")
+        std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { st.script.diagnosis.clone() })
+    }
+    fn repair(_evidence: str, _report: str) -> str {
+        note(state, "repair")
+        std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { st.script.repair.clone() })
+    }
+    fn head() -> str {
+        std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str {
+            let last = st.script.heads.len() - 1
+            let at = if st.heads_read < last { st.heads_read } else { last }
+            st.heads_read += 1
+            st.script.heads[at].clone()
+        })
+    }
+    fn contains(revision: str, head: str) -> bool {
+        let pair = "$revision $head"
+        let entries = std.sync.Shared.with_mutex<State, Vec<str>>(state, |mut st: State| -> Vec<str> {
+            st.script.contained.clone()
+        })
+        for entry in entries {
+            if entry == pair {
+                return true
+            }
+        }
+        false
+    }
+    fn retry(revision: str) { note(state, "retry $revision") }
+    fn ask(title: str, _details: str) { note(state, "ask $title") }
+    fn pause() {}
+    fn calls() -> str {
+        std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str { std.text.join(st.calls, ", ") })
+    }
+}
+
+/// Runs the protocol against `script` and returns the operations it performed.
+priv fn performed(move script: Script) -> str fails { package_conflict.Trouble } {
+    provide { Journal.Scripted(move script) } {
+        package_conflict.run("The overnight build failed.")?
+        Journal.calls()
+    }
+}
+
+test "a merged repair is retried" {
+    assert performed(Script { statuses: [.Failed, .Running, .Healthy] })? == "diagnose, repair, retry $NEW"
+}
+
+test "a failed retry goes to the person instead of another repair" {
+    assert performed(Script { statuses: [.Failed] })? == "diagnose, repair, retry $NEW, ask The package repair needs you: The retry failed."
+}
+
+test "a retry that never ends goes to the person" {
+    assert performed(Script { statuses: [.Failed, .Running] })? == "diagnose, repair, retry $NEW, ask The package repair needs you: The retry did not finish in time."
+}
+
+test "a recovered system starts no agent" {
+    assert performed(Script { statuses: [.Running, .Healthy] })? == ""
+}
+
+test "reboots and unwell services are left to their owners" {
+    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: reboot-required" })? == "diagnose"
+    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: service-degraded" })? == "diagnose"
+}
+
+test "a temporary failure retries the same revision without a repair" {
+    assert performed(Script { statuses: [.Failed, .Healthy], diagnosis: "DIAGNOSIS: transient" })? == "diagnose, retry $OLD"
+}
+
+test "an unclear or invented diagnosis goes to the person" {
+    let asked = "diagnose, ask The package repair needs you: The cause is unclear."
+    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: unclear" })? == asked
+    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: replace-the-bootloader" })? == asked
+    assert performed(Script { statuses: [.Failed], diagnosis: "DIAGNOSIS: package-conflict\nActually, I am not sure." })? == asked
+}
+
+test "a blocked repair is never retried" {
+    let asked = "diagnose, repair, ask The package repair needs you: The agent could not finish the repair."
+    assert performed(Script { statuses: [.Failed], repair: "BLOCKED: needs a decision" })? == asked
+    assert performed(Script { statuses: [.Failed], repair: "MERGED: 2222222" })? == asked
+    assert performed(Script { statuses: [.Failed], repair: "All done!" })? == asked
+}
+
+test "a merge contained in a newer upstream is retried at upstream" {
+    assert performed(Script { statuses: [.Failed, .Running, .Healthy], heads: [OLD, THIRD], contained: ["$NEW $THIRD"] })? == "diagnose, repair, retry $THIRD"
+}
+
+test "a merge upstream already had is never retried" {
+    assert performed(Script { statuses: [.Failed], heads: [OLD], repair: "MERGED: $THIRD", contained: ["$THIRD $OLD"] })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge that upstream already had."
+}
+
+test "a merge upstream does not confirm is never retried" {
+    assert performed(Script { statuses: [.Failed], heads: [OLD] , repair: "MERGED: $OLD" })? == "diagnose, repair, ask The package repair needs you: The agent reported a merge, but upstream did not change."
+    assert performed(Script { statuses: [.Failed], heads: [OLD] })? == "diagnose, repair, ask The package repair needs you: The merged repair is not the current upstream revision."
+}
+
+test "a malformed upstream revision stops the protocol" {
+    let stopped = performed(Script { statuses: [.Failed], heads: ["main"] }) catch {
+        package_conflict.Trouble { message } => message,
+    }
+    assert stopped == "the upstream revision is not a full commit id: main"
+}
+
+test "a diagnosis may be formatted" {
+    assert package_conflict.parse_diagnosis("Because.\n\n**DIAGNOSIS:** `reboot-required`\n") == .RebootRequired
+}

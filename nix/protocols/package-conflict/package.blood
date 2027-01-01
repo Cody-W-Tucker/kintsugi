@@ -1,0 +1,6 @@
+Package {
+    name: "package_conflict"
+    version: "0.1.0"
+    entry: "package_conflict.main"
+    src: "src"
+}

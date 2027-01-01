@@ -1,0 +1,9 @@
+Jan 01 03:41:20 nas nightly-build[2210]: Building nas from github:example/config?rev=1111111111111111111111111111111111111111
+Jan 01 03:52:08 nas systemd[1]: Finished Build all hosts from main for the binary cache.
+Jan 01 04:00:31 nas nixos-upgrade-start[9120]: activating the configuration...
+Jan 01 04:00:58 nas nixos-upgrade-start[9120]: starting the following units: nvidia-container-toolkit-cdi-generator.service, podman-immich-ml.service
+Jan 01 04:01:02 nas nvidia-cdi-generator[9377]: level=error msg="failed to initialize NVML: Driver/library version mismatch"
+Jan 01 04:01:02 nas kernel: NVRM: API mismatch: the client has the version 620.85.02, but NVRM: this kernel module has the version 620.73.04.
+Jan 01 04:01:03 nas systemd[1]: nvidia-container-toolkit-cdi-generator.service: Failed with result 'exit-code'.
+Jan 01 04:01:09 nas nixos-upgrade-start[9120]: warning: the following units failed: nvidia-container-toolkit-cdi-generator.service
+Jan 01 04:01:09 nas systemd[1]: nixos-upgrade.service: Main process exited, code=exited, status=4/NOPERMISSION

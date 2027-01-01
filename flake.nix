@@ -22,6 +22,8 @@
         "aarch64-linux"
       ];
       kin = import ./nix/kin;
+      protocols = import ./nix/protocols;
+      protocolsCheck = import ./nix/checks/protocols.nix;
       coverageCheck = import ./nix/checks/coverage.nix;
       workaroundsCheck = import ./nix/checks/workarounds.nix;
       perSystem = lib.genAttrs supportedSystems (
@@ -64,6 +66,7 @@
             turn-check = inputs.kiwari.packages.${system}.turn-check;
             skills = inputs.kiwari.packages.${system}.kiwari;
             kin = kin { inherit pkgs; };
+            package-conflict = (protocols { inherit pkgs; }).package-conflict;
           };
 
           checks = {
@@ -80,6 +83,7 @@
             '';
             coverage = coverageCheck { inherit pkgs; };
             workarounds = workaroundsCheck { inherit pkgs; };
+            protocols = protocolsCheck { inherit pkgs; };
           };
 
           devShells.default = pkgs.mkShellNoCC {
