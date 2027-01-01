@@ -370,7 +370,7 @@ let
     ];
     inherit excludeShellChecks;
     runtimeEnv = baseEnv // {
-      CONFIGURATION = cfg.workarounds.configuration;
+      CONFIGURATION = cfg.agent.directory;
       WORKAROUND_INSTRUCTIONS = cfg.workarounds.instructions;
     };
     text = commonScript + builtins.readFile ./escalate/workarounds.sh;
@@ -571,13 +571,7 @@ in
     };
 
     workarounds = {
-      enable = lib.mkEnableOption "a scheduled check that gives an agent every `kintsugi.workarounds` entry that is no longer needed, past its review date, or whose test could not tell, so it is removed instead of only warned about";
-      configuration = mkOption {
-        type = types.str;
-        default = cfg.agent.directory;
-        defaultText = lib.literalExpression "config.services.kintsugi.agent.directory";
-        description = "Git checkout of the flake whose hosts are checked. The check fetches its `origin` and reads the latest commit of the default branch, leaving the checked out files as they are.";
-      };
+      enable = lib.mkEnableOption "a scheduled check that gives an agent every `kintsugi.workarounds` entry that is no longer needed, past its review date, or whose test could not tell, so it is removed instead of only warned about; it checks the newest commit of the default branch of the checkout in agent.directory, without touching its checked out files";
       startAt = mkOption {
         type = types.str;
         default = "weekly";
