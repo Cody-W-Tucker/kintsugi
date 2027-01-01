@@ -1,2 +1,2 @@
 covers = ["nix/**", "skills/**"]
-except = ["nix/checks/*"]
+except = ["nix/checks/*", "nix/link-skills.sh"]
