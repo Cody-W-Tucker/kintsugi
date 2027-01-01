@@ -1,12 +1,6 @@
-namespace package_conflict
+namespace kintsugi.protocols.package_conflict
 
 const USAGE: str = "Usage: kintsugi-package-conflict <command>\n\n  repair <session>  Run the protocol for the report on standard input\n  replay [times]    Ask the diagnosing agent for the cause and the fix of every recorded failure\n"
-
-priv fn write_stdout_line(text: str) needs { std.sys.Stdio } fails { Trouble } {
-    std.sys.Stdio.write_out("$text\n") catch {
-        std.sys.IoError { .. } => fail Trouble { message: "could not write to standard output" },
-    }
-}
 
 priv fn repair(session: str) needs {
     std.sys.Clock,
@@ -14,28 +8,28 @@ priv fn repair(session: str) needs {
     std.sys.Fs,
     std.sys.Process,
     std.sys.Stdio,
-} fails { Trouble } {
+} fails { kintsugi.common.Trouble } {
     let report = try {
         std.sys.Stdio.read_all_bytes(1_000_000)?.to_str()?
     } catch {
-        std.sys.IoError { .. } => fail Trouble { message: "could not read the report" },
-        std.Malformed { .. } => fail Trouble { message: "the report is not UTF-8" },
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not read the report"),
+        std.Malformed { .. } => fail kintsugi.common.trouble("the report is not UTF-8"),
     }
-    let trigger = if package_conflict.host.failed_update_subject() is .Some(_) {
+    let trigger = if kintsugi.common.optional_env("KINTSUGI_SUBJECT") is .Some(_) {
         Trigger.FailedUpdate
     } else {
         Trigger.FailedBuild
     }
-    let summary = provide { package_conflict.host.Live(session.clone()) } {
+    let summary = provide { kintsugi.protocols.package_conflict.host.Live(session.clone()) } {
         run(report, trigger)?
     }
-    write_stdout_line(summary)?
+    kintsugi.common.write_stdout_line(summary)?
 }
 
-priv fn sorted_recorded_failures(directory: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
-    let root = package_conflict.host.required_env("PROTOCOL_ROOT")?
+priv fn sorted_recorded_failures(directory: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { kintsugi.common.Trouble } {
+    let root = kintsugi.common.required_env("PROTOCOL_ROOT")?
     let entries = std.sys.Fs.list("$root/$directory") catch {
-        std.sys.IoError { .. } => fail Trouble { message: "could not list the scenarios" },
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not list the scenarios"),
     }
     let names: Vec<str> = []
     for entry in entries {
@@ -54,18 +48,18 @@ priv fn replay_wrong_count(directory: str, times: u64) -> u64 needs {
     std.sys.Fs,
     std.sys.Process,
     std.sys.Stdio,
-} fails { Trouble } {
+} fails { kintsugi.common.Trouble } {
     let wrong: u64 = 0
     for name in sorted_recorded_failures(directory)? {
-        let evidence = package_conflict.host.read_protocol_file("$directory/$name/evidence.txt")?
-        let expected = package_conflict.host.read_protocol_file("$directory/$name/expected.txt")?.trim()
+        let evidence = kintsugi.protocols.package_conflict.host.read_protocol_file("$directory/$name/evidence.txt")?
+        let expected = kintsugi.protocols.package_conflict.host.read_protocol_file("$directory/$name/expected.txt")?.trim()
         let right: u64 = 0
         let others: Vec<str> = []
         for _ in 0..times {
             let got = if directory == "fixes" {
-                parse_chosen_fix(package_conflict.host.choose_fix_under_repair_rules(evidence)?)
+                parse_chosen_fix(kintsugi.protocols.package_conflict.host.choose_fix_under_repair_rules(evidence)?)
             } else {
-                diagnosis_name(parse_diagnosis(package_conflict.host.diagnose_without_session(evidence, "The overnight build or upgrade failed.")?))
+                diagnosis_name(parse_diagnosis(kintsugi.protocols.package_conflict.host.diagnose_without_session(evidence, "The overnight build or upgrade failed.")?))
             }
             if got == expected {
                 right += 1
@@ -75,7 +69,7 @@ priv fn replay_wrong_count(directory: str, times: u64) -> u64 needs {
         }
         wrong += times - right
         let note = if others.is_empty() { "" } else { ", also said ${std.text.join(others, " ")}" }
-        write_stdout_line("$right/$times $name: $expected$note")?
+        kintsugi.common.write_stdout_line("$right/$times $name: $expected$note")?
     }
     wrong
 }
@@ -86,7 +80,7 @@ priv fn dispatch(args: [str]) -> u8 needs {
     std.sys.Fs,
     std.sys.Process,
     std.sys.Stdio,
-} fails { Trouble } {
+} fails { kintsugi.common.Trouble } {
     if args.len() == 2 && args[0] == "repair" {
         repair(args[1])?
         return 0
@@ -102,16 +96,15 @@ priv fn dispatch(args: [str]) -> u8 needs {
     2
 }
 
-pub fn main() -> u8 needs {
+pub fn run_cli(args: [str]) -> u8 needs {
     std.sys.Clock,
     std.sys.Env,
     std.sys.Fs,
     std.sys.Process,
     std.sys.Stdio,
 } {
-    let args = std.os.args()
-    dispatch(args.view_of()) catch {
-        Trouble { message } => {
+    dispatch(args) catch {
+        kintsugi.common.Trouble { message } => {
             std.sys.Stdio.eprintln("kintsugi-package-conflict: $message")
             1
         },

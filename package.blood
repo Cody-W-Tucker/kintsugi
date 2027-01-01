@@ -1,0 +1,6 @@
+Package {
+    name: "kintsugi"
+    version: "0.1.0"
+    entry: "kintsugi.main"
+    src: "src"
+}

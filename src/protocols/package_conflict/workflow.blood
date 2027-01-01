@@ -1,4 +1,4 @@
-namespace package_conflict
+namespace kintsugi.protocols.package_conflict
 
 @derive(Copy, Eq, Show)
 pub enum Diagnosis {
@@ -43,24 +43,20 @@ pub enum Trigger {
     FailedUpdate
 }
 
-pub struct Trouble {
-    pub message: str,
-}
-
 pub service Desk {
-    fn build_status() -> BuildStatus fails { Trouble };
-    fn retry_status() -> BuildStatus fails { Trouble };
-    fn evidence() -> str fails { Trouble };
-    fn diagnose(evidence: str, report: str) -> str fails { Trouble };
-    fn response_for(diagnosis: Diagnosis) -> Response fails { Trouble };
-    fn repair(evidence: str, report: str) -> str fails { Trouble };
-    fn upstream_head_revision() -> str fails { Trouble };
-    fn revision_in_history(revision: str, head: str) -> bool fails { Trouble };
-    fn adds_dated_workaround(revision: str) -> bool fails { Trouble };
-    fn start_retry() fails { Trouble };
-    fn ask(title: str, details: str) fails { Trouble };
+    fn build_status() -> BuildStatus fails { kintsugi.common.Trouble };
+    fn retry_status() -> BuildStatus fails { kintsugi.common.Trouble };
+    fn evidence() -> str fails { kintsugi.common.Trouble };
+    fn diagnose(evidence: str, report: str) -> str fails { kintsugi.common.Trouble };
+    fn response_for(diagnosis: Diagnosis) -> Response fails { kintsugi.common.Trouble };
+    fn repair(evidence: str, report: str) -> str fails { kintsugi.common.Trouble };
+    fn upstream_head_revision() -> str fails { kintsugi.common.Trouble };
+    fn revision_in_history(revision: str, head: str) -> bool fails { kintsugi.common.Trouble };
+    fn adds_dated_workaround(revision: str) -> bool fails { kintsugi.common.Trouble };
+    fn start_retry() fails { kintsugi.common.Trouble };
+    fn ask(title: str, details: str) fails { kintsugi.common.Trouble };
     fn pause();
-    fn max_wait_pauses() -> u64 fails { Trouble };
+    fn max_wait_pauses() -> u64 fails { kintsugi.common.Trouble };
 }
 
 pub fn diagnosis_name(diagnosis: Diagnosis) -> str {
@@ -137,7 +133,7 @@ pub fn parse_repair_report(reply: str) -> RepairReport {
     .Blocked { reason: "The agent ended without saying whether its repair was merged." }
 }
 
-priv fn wait_for_units_to_settle() -> BuildStatus needs { Desk } fails { Trouble } {
+priv fn wait_for_units_to_settle() -> BuildStatus needs { Desk } fails { kintsugi.common.Trouble } {
     for _ in 0..Desk.max_wait_pauses()? {
         let status = Desk.build_status()?
         if status != .Running {
@@ -148,7 +144,7 @@ priv fn wait_for_units_to_settle() -> BuildStatus needs { Desk } fails { Trouble
     .Running
 }
 
-priv fn wait_for_retry_to_settle() -> BuildStatus needs { Desk } fails { Trouble } {
+priv fn wait_for_retry_to_settle() -> BuildStatus needs { Desk } fails { kintsugi.common.Trouble } {
     for _ in 0..Desk.max_wait_pauses()? {
         let retry = Desk.retry_status()?
         let status = Desk.build_status()?
@@ -163,7 +159,7 @@ priv fn wait_for_retry_to_settle() -> BuildStatus needs { Desk } fails { Trouble
     .Running
 }
 
-priv fn hand_over(reason: str, details: str) -> str needs { Desk } fails { Trouble } {
+priv fn hand_over(reason: str, details: str) -> str needs { Desk } fails { kintsugi.common.Trouble } {
     Desk.ask(
         "The package repair needs you: $reason",
         "$reason\n\n$details",
@@ -171,15 +167,15 @@ priv fn hand_over(reason: str, details: str) -> str needs { Desk } fails { Troub
     "I asked the person what to do. $reason"
 }
 
-priv fn verified_upstream_head() -> str needs { Desk } fails { Trouble } {
+priv fn verified_upstream_head() -> str needs { Desk } fails { kintsugi.common.Trouble } {
     let head = Desk.upstream_head_revision()?
     if !is_full_commit_hash(head) {
-        fail Trouble { message: "the upstream revision is not a full commit id: $head" }
+        fail kintsugi.common.trouble("the upstream revision is not a full commit id: $head")
     }
     head
 }
 
-priv fn retry_build(done: str) -> str needs { Desk } fails { Trouble } {
+priv fn retry_build(done: str) -> str needs { Desk } fails { kintsugi.common.Trouble } {
     Desk.start_retry()?
     Desk.pause()
     match wait_for_retry_to_settle()? {
@@ -189,7 +185,7 @@ priv fn retry_build(done: str) -> str needs { Desk } fails { Trouble } {
     }
 }
 
-priv fn repair_conflict(evidence: str, report: str, fixed: str) -> str needs { Desk } fails { Trouble } {
+priv fn repair_conflict(evidence: str, report: str, fixed: str) -> str needs { Desk } fails { kintsugi.common.Trouble } {
     let before = verified_upstream_head()?
     let reply = Desk.repair(evidence, report)?
     match parse_repair_report(reply) {
@@ -211,7 +207,7 @@ priv fn repair_conflict(evidence: str, report: str, fixed: str) -> str needs { D
     }
 }
 
-pub fn run(report: str, trigger: Trigger) -> str needs { Desk } fails { Trouble } {
+pub fn run(report: str, trigger: Trigger) -> str needs { Desk } fails { kintsugi.common.Trouble } {
     if trigger == .FailedUpdate {
         return repair_conflict(Desk.evidence()?, report, "The update was finished and merged.")?
     }

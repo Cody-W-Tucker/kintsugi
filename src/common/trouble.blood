@@ -1,0 +1,9 @@
+namespace kintsugi.common
+
+pub struct Trouble {
+    pub message: str,
+}
+
+pub fn trouble(message: str) -> Trouble {
+    Trouble { message: message.clone() }
+}
