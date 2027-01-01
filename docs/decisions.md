@@ -22,9 +22,9 @@ A workaround runs out because time passed or upstream moved, not because of a ch
 
 Probes run from `kin workarounds --test` and never as a flake check, because a fix upstream should start a removal rather than fail the checks of an unrelated change. Builds warn by the date of the last commit, so one commit always warns the same way, while `kin workarounds` uses today's date, so a quiet repository cannot hide an overdue one.
 
-Updating the system is what makes a workaround unnecessary, so a host can check them after the update that moves nixpkgs, and an agent then removes what ran out. Build warnings alone were not enough: a build cannot run a probe, and a warning leaves the work to whoever reads it. A nightly check existed for a day and was removed, because it ran when nothing had been updated.
+Only an update makes a workaround unnecessary, so a changed `flake.lock` is what runs the probes: an objective counts the workarounds to act on, once for each lock file a system starts running with. The reading then alerts and hands over like any other problem, with its tries, questions and recovery. A nightly check existed for a day and was removed, because it ran when nothing had been updated, and a separate service with its own record of what it had handed out was rejected as a second escalation path.
 
-The check gives one agent the whole list, because workarounds often share a file and separate agents would collide. An entry is not given out again while the repair session that has it still exists, so a removal nobody finished comes back by itself. A workaround that another host still needs is left out, since its code has to stay.
+The reading comes from `kin` on the newest commit of every host, rather than from probes built into each system. A probe in the system would stop an update whenever the probe itself does not build, and a host without monitoring would never report. A workaround that another host still needs does not count, since its code has to stay.
 
 ## One problem per agent, one at a time
 

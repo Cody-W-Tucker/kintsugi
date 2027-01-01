@@ -68,7 +68,12 @@ let
       interval = mkOption {
         type = types.nullOr duration;
         default = null;
-        description = "How often the probe runs, such as \"5m\" or \"30d\". Every probe needs one; a query takes none.";
+        description = "How often the probe runs, such as \"5m\" or \"30d\". Every probe needs either this or `onChange`; a query takes neither.";
+      };
+      onChange = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Runs the probe once each time this text changes, instead of at an interval, for a reading that only a known change can move. Use something that names the version of what it reads, such as a hash of a file in the configuration.";
       };
       target = mkOption {
         type = types.attrTag {
@@ -103,8 +108,12 @@ let
 
   checkInterval =
     need: name: objective:
-    if objective.indicator ? probe && objective.interval == null then
-      throw "Objective `${name}` of need `${need}` has a probe but no `interval`. Say how often it runs, such as \"5m\"."
+    if objective.indicator ? probe && objective.interval == null && objective.onChange == null then
+      throw "Objective `${name}` of need `${need}` has a probe but no `interval` or `onChange`. Say how often it runs, such as \"5m\", or what change it follows."
+    else if objective.interval != null && objective.onChange != null then
+      throw "Objective `${name}` of need `${need}` sets both `interval` and `onChange`. Keep the one that says when its reading can change."
+    else if objective.indicator ? query && objective.onChange != null then
+      throw "Objective `${name}` of need `${need}` sets `onChange`, which only a probe uses. Remove it: Prometheus evaluates a query on its own schedule."
     else if objective.indicator ? query && objective.interval != null then
       throw "Objective `${name}` of need `${need}` sets `interval`, which only a probe uses. Remove it: Prometheus evaluates a query on its own schedule."
     else

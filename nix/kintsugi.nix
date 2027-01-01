@@ -212,17 +212,19 @@ let
               )
             }";
             labels = "need=${builtins.toJSON entry.name},objective=${builtins.toJSON objectiveName}";
-            intervalSeconds = lib.max 1 (durationSeconds objective.interval);
+            intervalSeconds = if onChange == null then lib.max 1 (durationSeconds objective.interval) else 3600;
+            inherit (objective) onChange;
             tickSeconds = lib.min intervalSeconds 3600;
-            timeoutSeconds = lib.min intervalSeconds 14400;
+            timeoutSeconds = if onChange == null then lib.min intervalSeconds 14400 else 7200;
             lastRun = "kintsugi_probe_last_run_seconds{${labels}}";
           in
           {
             inherit unit tickSeconds timeoutSeconds;
             reading = "kintsugi_probe_reading{${labels}}";
-            unclear = "kintsugi_probe_success{${labels}} == 0 or time() - ${lastRun} > ${
-              toString (intervalSeconds + 3 * tickSeconds + timeoutSeconds)
-            } or absent(${lastRun})";
+            unclear = "kintsugi_probe_success{${labels}} == 0 or ${
+              lib.optionalString (onChange == null)
+                "time() - ${lastRun} > ${toString (intervalSeconds + 3 * tickSeconds + timeoutSeconds)} or "
+            }absent(${lastRun})";
             command = pkgs.writeShellApplication {
               name = unit;
               inherit excludeShellChecks;
@@ -242,6 +244,7 @@ let
                   else
                     "at most ${builtins.toJSON objective.target.max}";
                 INTERVAL_SECONDS = toString intervalSeconds;
+                ON_CHANGE = lib.optionalString (onChange != null) (builtins.hashString "sha256" onChange);
                 TICK_SECONDS = toString tickSeconds;
                 TIMEOUT_SECONDS = toString timeoutSeconds;
               };
@@ -362,18 +365,16 @@ let
 
   kin = import ./kin { inherit pkgs; };
 
-  checkWorkarounds = pkgs.writeShellApplication {
-    name = "kintsugi-workarounds";
-    runtimeInputs = runtimeInputs ++ [
+  workaroundsToActOn = pkgs.writeShellApplication {
+    name = "workarounds-to-act-on";
+    runtimeInputs = [
+      pkgs.coreutils
       pkgs.git
+      pkgs.jq
       kin
     ];
-    inherit excludeShellChecks;
-    runtimeEnv = baseEnv // {
-      CONFIGURATION = cfg.agent.directory;
-      WORKAROUND_INSTRUCTIONS = cfg.workarounds.instructions;
-    };
-    text = commonScript + builtins.readFile ./escalate/workarounds.sh;
+    runtimeEnv.CONFIGURATION = cfg.agent.directory;
+    text = builtins.readFile ./escalate/workarounds.sh;
   };
 
   protocolPackages = import ./protocols { inherit pkgs; };
@@ -570,24 +571,11 @@ in
       };
     };
 
-    workarounds = {
-      enable = lib.mkEnableOption "a scheduled check that gives an agent every `kintsugi.workarounds` entry that is no longer needed, past its review date, or whose test could not tell, so it is removed instead of only warned about; it checks the newest commit of the default branch of the checkout in agent.directory, without touching its checked out files";
-      startAt = mkOption {
-        type = types.str;
-        default = "weekly";
-        example = "Fri 10:00";
-        description = "When to check, as a systemd calendar expression. Choose a time when the update that moves nixpkgs has finished, including a repair of it, because that is what makes a workaround unnecessary.";
-      };
-      instructions = mkOption {
-        type = types.str;
-        default = ''
-          Take these one at a time, following the `kintsugi-workarounds` skill, and deliver each as its own change.
-          No longer needed: remove it. Past its review date: check upstream first, then remove it if upstream fixed it, or set a new review date and add what you learned to its reason. If its test could not tell, fix the test.
-          Before you remove one, confirm that what it says breaks no longer does without it. If it is still needed, correct its obsolete check or its test instead.
-          Merge a removal yourself when you confirmed that by running something and the change's checks pass. Where the breakage was a failed build, every host building without the workaround confirms it. When only the person can judge it, such as how something looks or works on a machine you cannot test, open the change and ask them before merging.
-          This merge rule comes before any general one below.'';
-        description = "What the agent is told about the workarounds it is given, before `services.kintsugi.instructions`.";
-      };
+    workarounds.flake = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      example = lib.literalExpression "inputs.self";
+      description = "The flake this system is built from. Once set, every `kintsugi.workarounds` entry of its hosts is checked and its probe run each time a system with a different `flake.lock` starts running, because only an update makes a workaround unnecessary. An entry that is no longer needed, past its review date, or whose test could not tell is then a problem an agent repairs. It reads the newest commit of the default branch in `agent.directory`.";
     };
 
     path = mkOption {
@@ -669,6 +657,28 @@ in
       services.kintsugi.package = escalate;
       services.prometheus.rules = lib.optional (cfg.enable && watchedEntries != [ ]) rulesJson;
     }
+
+    (lib.mkIf (cfg.enable && cfg.workarounds.flake != null) {
+      kintsugi.needs.workarounds = {
+        experience = "Temporary workarounds are gone as soon as upstream no longer needs them, without my having to remember them.";
+        servedBy = [ "services.kintsugi" ];
+        objectives.none-to-act-on = {
+          type = "freshness";
+          indicator.probe = workaroundsToActOn;
+          onChange = builtins.hashFile "sha256" "${cfg.workarounds.flake}/flake.lock";
+          target.max = 0;
+          summary = "{{ $value }} workarounds are no longer needed, past their review date, or have a test that could not tell.";
+          runbook = lib.concatStringsSep " " [
+            "Running the command above lists them with their removal steps, and clears this once none is left on the newest default branch."
+            "Take them one at a time, following the kintsugi-workarounds skill, and deliver each as its own change."
+            "No longer needed: remove it. Past its review date: check upstream, then remove it if that is fixed, or set a new review date and add what you learned to its reason. If its test could not tell, fix the test."
+            "Before you remove one, confirm that what it says breaks no longer does without it; if it still does, correct its obsolete check or its test instead."
+            "Merge a removal yourself when you confirmed that by running something and the change's checks pass. Where the breakage was a failed build, every host building without the workaround confirms it."
+            "When only the person can judge it, such as how something looks or works on a machine you cannot test, open the change and ask them before merging. This merge rule comes before any general one."
+          ];
+        };
+      };
+    })
 
     (lib.mkIf (cfg.enable && probes != { }) {
       services.prometheus.exporters.node.extraFlags = [
@@ -822,22 +832,6 @@ in
             StateDirectory = "kintsugi";
             ExecStart = lib.getExe escalateAlerts;
             TimeoutStartSec = "30min";
-          };
-        };
-
-        services.kintsugi-workarounds = lib.mkIf cfg.workarounds.enable {
-          description = "Hand workarounds that ran out to an agent";
-          after = [ "network-online.target" ];
-          wants = [ "network-online.target" ];
-          restartIfChanged = false;
-          inherit (cfg.workarounds) startAt;
-          path = servicePath;
-          serviceConfig = {
-            Type = "oneshot";
-            User = cfg.user;
-            StateDirectory = "kintsugi";
-            ExecStart = lib.getExe checkWorkarounds;
-            TimeoutStartSec = "2h";
           };
         };
 

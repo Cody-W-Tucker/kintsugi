@@ -9,6 +9,12 @@ due() {
   local ran
   ran=$(last last_run_seconds)
   [ -n "$ran" ] && [ "$(last success)" = 1 ] || return 0
+  if [ -n "$ON_CHANGE" ]; then
+    if grep -qxF "# ran for $ON_CHANGE" "$record"; then
+      return 1
+    fi
+    return 0
+  fi
   [ $(($(date +%s) - ran)) -ge $((INTERVAL_SECONDS - TICK_SECONDS / 2)) ]
 }
 
@@ -42,6 +48,9 @@ fi
 
 draft=$(mktemp "$PROBE_DIR/.draft-XXXXXX")
 {
+  if [ -n "$ON_CHANGE" ]; then
+    echo "# ran for $ON_CHANGE"
+  fi
   if [ -n "$reading" ]; then
     echo "kintsugi_probe_reading{$LABELS} $reading"
   fi

@@ -26,7 +26,7 @@
       protocolsCheck = import ./nix/checks/protocols.nix;
       coverageCheck = import ./nix/checks/coverage.nix;
       workaroundsCheck = import ./nix/checks/workarounds.nix;
-      workaroundsAgentCheck = import ./nix/checks/workarounds-agent.nix;
+      probesCheck = import ./nix/checks/probes.nix;
       perSystem = lib.genAttrs supportedSystems (
         system:
         let
@@ -84,7 +84,7 @@
             '';
             coverage = coverageCheck { inherit pkgs; };
             workarounds = workaroundsCheck { inherit pkgs; };
-            workarounds-agent = workaroundsAgentCheck { inherit pkgs; };
+            probes = probesCheck { inherit pkgs; };
             protocols = protocolsCheck { inherit pkgs; };
           };
 
