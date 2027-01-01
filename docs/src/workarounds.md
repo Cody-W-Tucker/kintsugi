@@ -69,7 +69,7 @@ A workaround's probe tells you whether upstream fixed the breakage, without fail
 - **Who uses it:** `kin workarounds --test` and the workarounds objective's `--json` run, never as a flake check.
 - In `--json`, an unclear test reaches the agent even when another host still needs the workaround.
 - Keeping probes out of flake checks keeps an upstream fix from failing unrelated changes.
-- This probe differs from a probe objective's probe, which runs on a timer and feeds Prometheus.
+- This probe differs from a probe objective's probe, which runs on an interval or a change and feeds Prometheus.
 - [Needs](needs.md) covers that one; the workaround kind runs through `kin workarounds --test`.
 
 ## Removal after an update
@@ -84,6 +84,7 @@ When a system starts running with a different `flake.lock`, the objective runs i
 - A failed probe run is tried again at the next tick, instead of waiting for another update.
 - **What it relies on:** the probe fetches the newest commit of the default branch of the checkout in `agent.directory`, leaving its checked-out files untouched.
 - **What you can change:** whether `workarounds.flake` is set, and what the agent is told about workarounds.
+- With `workarounds.flake` unset, no objective runs, and updating the system stays the only prompt to remove one.
 - The agent confirms the breakage is gone before removing, merges a confirmed removal whose checks pass, and asks when only the person can judge.
 - `--json` leaves out a workaround another host still needs, unless it is past its review date or its test could not tell.
 - The plain listing still shows such a workaround, with its keep-the-code note.

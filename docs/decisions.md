@@ -20,7 +20,7 @@ What runs on a host because someone outside the project uses it is a component, 
 
 A workaround runs out because time passed or upstream moved, not because of a change under review, and then someone has to act. That is what Kintsugi does, so declaring, noticing and removing workarounds are all here. They came from Kiwari, which offered them to any flake; every real entry was in a NixOS or Home Manager configuration, so only those are supported.
 
-Probes run from `kin workarounds --test` and never as a flake check, because a fix upstream should start a removal rather than fail the checks of an unrelated change. Builds warn by the date of the last commit, so one commit always warns the same way, while `kin workarounds` uses today's date, so a quiet repository cannot hide an overdue one.
+Probes run from `kin workarounds --test`, including the objective's `--json` run, and never as a flake check, because a fix upstream should start a removal rather than fail the checks of an unrelated change. Builds warn by the date of the last commit, so one commit always warns the same way, while `kin workarounds` uses today's date, so a quiet repository cannot hide an overdue one.
 
 Only an update makes a workaround unnecessary, so a changed `flake.lock` is what runs the probes: an objective counts the workarounds to act on, once for each lock file a system starts running with. The reading then alerts and hands over like any other problem, with its tries, questions and recovery. A nightly check existed for a day and was removed, because it ran when nothing had been updated, and a separate service with its own record of what it had handed out was rejected as a second escalation path.
 
@@ -34,7 +34,8 @@ The checker holds the queue rather than the session runner, because it reads wha
 
 ## Probes are run by timers, and rechecking records
 
-A timer runs each probe and writes its reading for the Prometheus node exporter, so probe objectives alert, queue and recover exactly like query objectives, and an agent starts only once a reading is off target. A probe that fails keeps its last reading, because not knowing is neither met nor recovered, and raises its own `<objective>-unclear` alert if it goes on. A probe that prints nothing drops the reading, so a quiet service does not look broken.
+A timer runs each probe and writes its reading for the Prometheus node exporter, so probe objectives alert, queue and recover exactly like query objectives, and an agent starts only once a reading is off target.
+An `onChange` probe instead runs once per changed text, with an hourly tick that only compares its recorded hash, and no too-old unclear alert because the old reading stays right while nothing changes. A probe that fails keeps its last reading, because not knowing is neither met nor recovered, and raises its own `<objective>-unclear` alert if it goes on. A probe that prints nothing drops the reading, so a quiet service does not look broken.
 
 The command an agent is given to check its work is the one the timer runs, and it records what it finds. Otherwise a probe that runs every 30 days would keep its alert firing for a month after the fix.
 
