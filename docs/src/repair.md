@@ -57,7 +57,7 @@ flowchart TB
 | --- | --- | --- |
 | Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, the direct command, the package-conflict protocol when a host sets it, and the wiring from listed build, upgrade and update units to the protocol and its retry service | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
 | Escalation scripts | Checker, session runner, direct reports, and shared message building | [nix/escalate/](../../nix/escalate/) |
-| Package-conflict protocol | Blood workflow a host sets up from documented defaults, built by the pinned Blood compiler shared with the dev shell, with diagnosis, shared fixing rules and repair prompts, and recorded scenarios and fixes; replay asks the real diagnosing agent for each cause and fix choice | [nix/protocols/](../../nix/protocols/), [nix/blood.nix](../../nix/blood.nix) |
+| Package-conflict protocol | Blood workflow dispatched as the `kintsugi` binary's package-conflict subcommand, with diagnosis, shared fixing rules and repair prompts, and recorded scenarios and fixes; replay asks the real diagnosing agent for each cause and fix choice | [src/](../../src/), [nix/protocols/](../../nix/protocols/), [nix/kintsugi-bin.nix](../../nix/kintsugi-bin.nix), [nix/blood.nix](../../nix/blood.nix) |
 | Skill | How an agent works one repair session to a verified fix | [skills/kintsugi-repair/](../../skills/kintsugi-repair/) |
 
 ## Alert checker
@@ -162,7 +162,8 @@ On a host that sets it, when a listed build, upgrade or update unit fails, the p
 - **What it relies on:** the host stating the threatened need, the units and any updates with their finishing text.
 - The repository defaults to the agent's directory when the host does not set it.
 - It also relies on a diagnosing program and an agent command.
-- The pinned Blood compiler is shared between this protocol package and the dev shell, so both use one version.
+- The workflow runs inside the single `kintsugi` binary, reached as its package-conflict subcommand, with shared helpers beside it under `src/common/`.
+- The pinned Blood compiler builds that binary at the same version the dev shell uses.
 - Kintsugi itself reads the units' states and logs, fetches and checks the repository with Git, and retries through one service only its own user may start.
 - **What you can change:** which update services are watched, the unit order a retry follows, the facts above, and every default below.
 - What to do for each cause: repair, retry, leave or ask, set per diagnosis.
