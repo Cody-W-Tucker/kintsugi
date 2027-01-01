@@ -53,7 +53,9 @@ let
 in
 assert !(lib.any (lib.hasInfix "package-conflict protocol") approved.warnings);
 assert lib.any (lib.hasInfix "package-conflict protocol") outdated.warnings;
-assert approved.systemd.services."kintsugi-package-conflict-retry".serviceConfig.TimeoutStartSec == "infinity";
+assert
+  approved.systemd.services."kintsugi-package-conflict-retry".serviceConfig.TimeoutStartSec
+  == "infinity";
 pkgs.runCommandLocal "kintsugi-protocols" {
   nativeBuildInputs = [
     pkgs.git
