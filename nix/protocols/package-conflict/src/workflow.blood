@@ -32,6 +32,7 @@ pub struct Trouble {
 /// Everything the protocol may do. The workflow reaches the machine and the agent only through this.
 pub service Desk {
     fn status() -> Status fails { Trouble };
+    fn retry_status() -> Status fails { Trouble };
     fn evidence() -> str fails { Trouble };
     fn diagnose(evidence: str, report: str) -> str fails { Trouble };
     fn repair(evidence: str, report: str) -> str fails { Trouble };
@@ -125,6 +126,21 @@ priv fn settle() -> Status needs { Desk } fails { Trouble } {
     .Running
 }
 
+priv fn settle_retry() -> Status needs { Desk } fails { Trouble } {
+    for _ in 0..MAX_READINGS {
+        let retry = Desk.retry_status()?
+        let status = Desk.status()?
+        if retry == .Running || status == .Running {
+            Desk.pause()
+        } else if retry == .Failed || status == .Failed {
+            return .Failed
+        } else {
+            return .Healthy
+        }
+    }
+    .Running
+}
+
 priv fn hand_over(reason: str, details: str) -> str needs { Desk } fails { Trouble } {
     Desk.ask(
         "The package repair needs you: $reason",
@@ -144,7 +160,7 @@ priv fn upstream_head() -> str needs { Desk } fails { Trouble } {
 priv fn retry(done: str) -> str needs { Desk } fails { Trouble } {
     Desk.retry()?
     Desk.pause()
-    match settle()? {
+    match settle_retry()? {
         .Healthy => "$done The retry succeeded.",
         .Failed => hand_over("The retry failed.", "$done The retry failed again.")?,
         .Running => hand_over("The retry did not finish in time.", "$done The retry is still running.")?,

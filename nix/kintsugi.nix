@@ -387,6 +387,16 @@ let
       exec ${lib.getExe protocolPackages.package-conflict} "$@"
     '';
   };
+  packageConflictRetryScript = pkgs.writeShellScriptBin packageConflictRetry (
+    lib.concatMapStrings (unit: ''
+      if ! systemctl start ${lib.escapeShellArg "${unit}.service"}; then
+        if [ "$(systemctl show --property=ActiveState --value ${lib.escapeShellArg "${unit}.service"})" = failed ]; then
+          exit 0
+        fi
+        exit 1
+      fi
+    '') packageConflict.units
+  );
   approvedProtocols = pkgs.linkFarm "kintsugi-protocols" (
     lib.optionalAttrs packageConflictApproved {
       package-conflict = lib.getExe packageConflictCommand;
@@ -712,15 +722,11 @@ in
             description = "Build and upgrade again after a package conflict";
             restartIfChanged = false;
             unitConfig.X-StopOnRemoval = false;
-            serviceConfig.Type = "oneshot";
-            script = lib.concatMapStrings (unit: ''
-              if ! systemctl start ${lib.escapeShellArg "${unit}.service"}; then
-                if [ "$(systemctl show --property=ActiveState --value ${lib.escapeShellArg "${unit}.service"})" = failed ]; then
-                  exit 0
-                fi
-                exit 1
-              fi
-            '') packageConflict.units;
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = lib.getExe packageConflictRetryScript;
+              TimeoutStartSec = "infinity";
+            };
           };
         };
     })

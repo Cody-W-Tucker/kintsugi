@@ -143,11 +143,20 @@ pub layer Live(move session: str): package_conflict.Desk needs {
 } {
     fn status() -> package_conflict.Status fails { package_conflict.Trouble } {
         let units = setting("UNITS")?.split(" ")
-        let retrying = states([setting("RETRY_UNIT")?])?
         let states = states(units)?
-        if retrying.contains("activating") || retrying.contains("deactivating") || states.contains("activating") || states.contains("deactivating") {
+        if states.contains("activating") || states.contains("deactivating") {
             .Running
-        } else if retrying.contains("failed") || states.contains("failed") {
+        } else if states.contains("failed") {
+            .Failed
+        } else {
+            .Healthy
+        }
+    }
+    fn retry_status() -> package_conflict.Status fails { package_conflict.Trouble } {
+        let retrying = states([setting("RETRY_UNIT")?])?
+        if retrying.contains("activating") || retrying.contains("deactivating") {
+            .Running
+        } else if retrying.contains("failed") {
             .Failed
         } else {
             .Healthy

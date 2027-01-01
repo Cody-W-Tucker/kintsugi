@@ -46,6 +46,7 @@ let
   scripts = config: {
     escalate = lib.getExe config.services.kintsugi.package;
     sessions = config.systemd.services.kintsugi-repair-sessions.serviceConfig.ExecStart;
+    retry = config.systemd.services."kintsugi-package-conflict-retry".serviceConfig.ExecStart;
   };
   approved = host true;
   outdated = host false;
@@ -62,4 +63,5 @@ pkgs.runCommandLocal "kintsugi-protocols" {
   APPROVED_SESSIONS = (scripts approved).sessions;
   OUTDATED_ESCALATE = (scripts outdated).escalate;
   OUTDATED_SESSIONS = (scripts outdated).sessions;
+  RETRY_SCRIPT = (scripts approved).retry;
 } (builtins.readFile ./protocols.sh)

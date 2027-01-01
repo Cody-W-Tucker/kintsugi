@@ -82,7 +82,17 @@ case "${name#*-}" in
                 ;;
             esac
             ;;
-          *) set_state "$unit" inactive ;;
+          *)
+            echo "$unit" >>started
+            if [ -f "start-state-$unit" ]; then
+              set_state "$unit" "$(cat "start-state-$unit")"
+            else
+              set_state "$unit" inactive
+            fi
+            if [ -f "start-exit-$unit" ]; then
+              exit "$(cat "start-exit-$unit")"
+            fi
+            ;;
         esac
         ;;
     esac

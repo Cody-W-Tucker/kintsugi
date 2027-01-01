@@ -115,6 +115,45 @@ until_posted "The retry succeeded" 180
 kill "$running"
 grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the retry was not started"
 
+start stale-retry "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+printf 'inactive\n' >"$STUBS/state-build"
+printf 'failed\n' >"$STUBS/state-kintsugi-package-conflict-retry.service"
+./sessions-stale-retry &
+running=$!
+until_posted "in order again"
+kill "$running"
+[ ! -e "$STUBS/diagnose.in" ] || fail "a stale failed retry diagnosed a healthy system"
+
+fresh_retry_stubs() {
+  STUBS=$PWD/$1
+  export STUBS
+  mkdir -p "$STUBS"
+}
+
+fresh_retry_stubs retry-script-never-started
+printf '1\n' >"$STUBS/start-exit-upgrade.service"
+printf 'inactive\n' >"$STUBS/start-state-upgrade.service"
+if "$RETRY_SCRIPT"; then
+  fail "the retry script succeeded when a later unit never started"
+fi
+[ "$(grep -c '' "$STUBS/started")" = 2 ] || fail "the retry script did not start both units"
+[ "$(head -n 1 "$STUBS/started")" = build.service ] || fail "the retry script started units out of order"
+[ "$(tail -n 1 "$STUBS/started")" = upgrade.service ] || fail "the retry script did not reach the later unit"
+
+fresh_retry_stubs retry-script-ran-and-failed
+printf '1\n' >"$STUBS/start-exit-build.service"
+printf 'failed\n' >"$STUBS/start-state-build.service"
+if ! "$RETRY_SCRIPT"; then
+  fail "the retry script failed when a unit ran and failed"
+fi
+[ "$(grep -c '' "$STUBS/started")" = 1 ] || fail "the retry script did not stop at the first failure"
+
+fresh_retry_stubs retry-script-all-succeed
+if ! "$RETRY_SCRIPT"; then
+  fail "the retry script failed when every unit succeeded"
+fi
+[ "$(grep -c '' "$STUBS/started")" = 2 ] || fail "the retry script did not start both units"
+
 start outdated "$OUTDATED_ESCALATE" "$OUTDATED_SESSIONS" reboot-required
 ./sessions-outdated &
 running=$!

@@ -9,6 +9,7 @@ pub struct Script {
     diagnosis: str = "DIAGNOSIS: package-conflict"
     repair: str = "MERGED: 2222222222222222222222222222222222222222"
     statuses: Vec<package_conflict.Status>
+    retry_statuses: Vec<package_conflict.Status> = [.Healthy]
     heads: Vec<str> = ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"]
     contained: Vec<str> = []
 }
@@ -17,6 +18,7 @@ priv struct State {
     script: Script
     calls: Vec<str>
     readings: u64 = 0
+    retry_readings: u64 = 0
     heads_read: u64 = 0
 }
 
@@ -44,6 +46,14 @@ layer Journal.Scripted(move script: Script): package_conflict.Desk, Journal {
             let at = if st.readings < last { st.readings } else { last }
             st.readings += 1
             st.script.statuses[at]
+        })
+    }
+    fn retry_status() -> package_conflict.Status {
+        std.sync.Shared.with_mutex<State, package_conflict.Status>(state, |mut st: State| -> package_conflict.Status {
+            let last = st.script.retry_statuses.len() - 1
+            let at = if st.retry_readings < last { st.retry_readings } else { last }
+            st.retry_readings += 1
+            st.script.retry_statuses[at]
         })
     }
     fn evidence() -> str { "log" }
@@ -151,6 +161,14 @@ test "a malformed upstream revision stops the protocol" {
         package_conflict.Trouble { message } => message,
     }
     assert stopped == "the upstream revision is not a full commit id: main"
+}
+
+test "a stale failed retry leaves a healthy system alone" {
+    assert performed(Script { statuses: [.Healthy], retry_statuses: [.Failed] })? == ""
+}
+
+test "a failed retry unit fails the retry even when watched units recovered" {
+    assert performed(Script { statuses: [.Failed, .Healthy], retry_statuses: [.Failed], diagnosis: "DIAGNOSIS: transient" })? == "diagnose, retry, ask The package repair needs you: The retry failed."
 }
 
 test "a diagnosis may be formatted" {
