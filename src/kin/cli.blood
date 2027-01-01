@@ -117,6 +117,20 @@ priv fn write_stderr_text(text: str) needs { std.sys.Stdio } {
     }
 }
 
+priv struct DispatchContext {
+    root: str
+    coverage_nix: str
+    workarounds_nix: str
+}
+
+priv fn dispatch_context() -> DispatchContext needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kintsugi.common.Trouble } {
+    DispatchContext {
+        root: kintsugi.kin.live.resolve_repo_root()?,
+        coverage_nix: kintsugi.common.optional_env("KIN_COVERAGE_NIX") ?? "",
+        workarounds_nix: kintsugi.common.optional_env("KIN_WORKAROUNDS_NIX") ?? "",
+    }
+}
+
 priv fn dispatch(cmd: Command) -> CommandResult needs {
     std.sys.Clock,
     std.sys.Env,
@@ -125,42 +139,40 @@ priv fn dispatch(cmd: Command) -> CommandResult needs {
     std.sys.Stdio,
     std.tasks.Tasks,
 } fails { kintsugi.common.Trouble } {
-    if cmd is .Help {
-        return CommandResult { stdout: USAGE, stderr: "", exit_code: 0 }
-    }
-    let root = kintsugi.kin.live.resolve_repo_root()?
-    let coverage_nix = kintsugi.common.optional_env("KIN_COVERAGE_NIX") ?? ""
-    let workarounds_nix = kintsugi.common.optional_env("KIN_WORKAROUNDS_NIX") ?? ""
     match cmd {
+        .Help => CommandResult { stdout: USAGE, stderr: "", exit_code: 0 },
         .Coverage => {
-            provide { kintsugi.kin.live.LiveNixEval(coverage_nix, workarounds_nix) } {
-                run_coverage(root)
+            let ctx = dispatch_context()?
+            provide { kintsugi.kin.live.LiveNixEval(ctx.coverage_nix.clone(), ctx.workarounds_nix.clone()) } {
+                run_coverage(ctx.root)
             }
         },
         .CoverageChanged => {
-            let cache_dir = kintsugi.kin.live.optional_coverage_cache_dir(root, coverage_nix)
+            let ctx = dispatch_context()?
+            let cache_dir = kintsugi.kin.live.optional_coverage_cache_dir(ctx.root.clone(), ctx.coverage_nix.clone())
             provide {
-                kintsugi.kin.live.LiveNixEval(coverage_nix, workarounds_nix),
+                kintsugi.kin.live.LiveNixEval(ctx.coverage_nix.clone(), ctx.workarounds_nix.clone()),
                 kintsugi.kin.live.LiveGit(),
             } {
-                run_coverage_changed(root, cache_dir)
+                run_coverage_changed(ctx.root, cache_dir)
             }
         },
         .Needs { top } => {
-            provide { kintsugi.kin.live.LiveNixEval(coverage_nix, workarounds_nix) } {
-                run_needs(root, top)
+            let ctx = dispatch_context()?
+            provide { kintsugi.kin.live.LiveNixEval(ctx.coverage_nix.clone(), ctx.workarounds_nix.clone()) } {
+                run_needs(ctx.root, top)
             }
         },
         .Workarounds { mode } => {
+            let ctx = dispatch_context()?
             provide {
-                kintsugi.kin.live.LiveNixEval(coverage_nix, workarounds_nix),
+                kintsugi.kin.live.LiveNixEval(ctx.coverage_nix.clone(), ctx.workarounds_nix.clone()),
                 kintsugi.kin.live.LiveProbeRunner(),
                 kintsugi.kin.live.LiveToday(),
             } {
-                run_workarounds(root, mode)
+                run_workarounds(ctx.root, mode)
             }
         },
-        _ => CommandResult { stdout: USAGE, stderr: "", exit_code: 0 },
     }
 }
 
