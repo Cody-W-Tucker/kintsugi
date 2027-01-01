@@ -14,6 +14,8 @@ let
   };
   release =
     releases.${system} or (throw "Kintsugi protocols need Blood, which has no release for ${system}");
+  buildSh = builtins.readFile ./build.sh;
+  installCompilerSh = builtins.readFile ./install-compiler.sh;
 
   blood = pkgs.stdenvNoCC.mkDerivation (
     final:
@@ -32,7 +34,7 @@ let
       dontStrip = true;
       BLOOD_OUT = builtins.placeholder "out";
       BLOOD_ARCHIVE = "${archive}";
-      installPhase = builtins.readFile ./install-compiler.sh;
+      installPhase = installCompilerSh;
     }
   );
 
@@ -42,8 +44,8 @@ let
       plumbing = builtins.concatStringsSep "\n" [
         blood.version
         release.hash
-        (builtins.readFile ./build.sh)
-        (builtins.readFile ./install-compiler.sh)
+        buildSh
+        installCompilerSh
       ];
       version = builtins.substring 0 12 (
         builtins.hashString "sha256" (
@@ -63,7 +65,7 @@ let
       PROTOCOL_OUT = builtins.placeholder "out";
       PROTOCOL_NAME = "kintsugi-${name}";
       PROTOCOL_VERSION = version;
-      buildPhase = builtins.readFile ./build.sh;
+      buildPhase = buildSh;
       dontInstall = true;
       meta = {
         description = "Kintsugi's ${name} protocol";
