@@ -1,0 +1,243 @@
+namespace kintsugi.alerts
+
+priv const MAX_LABEL_VALUE_LEN: u64 = 255
+
+pub struct FiringAlert {
+    pub labels: Map<str, str>
+    pub summary: str = ""
+    pub kind: str = ""
+    pub value: str = ""
+    pub target: str = ""
+    pub objective_type: str = ""
+    pub query: str = ""
+    pub runbook: str = ""
+    pub experience: str = ""
+    pub part_of: str = ""
+    pub notify_only: bool = false
+    pub active_at: str = ""
+}
+
+pub struct ParsedAlerts {
+    pub alerts: Vec<FiringAlert>
+    pub rejected: u64
+}
+
+pub struct ParsedMetrics {
+    pub metrics: Vec<Map<str, str>>
+    pub rejected: u64
+}
+
+pub fn is_valid_identifier(value: str) -> bool {
+    let n = value.len()
+    if n == 0 {
+        return false
+    }
+    let first = value.byte(0)
+    if !((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')) {
+        return false
+    }
+    for i in 1..n {
+        let b = value.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_valid_label_value(value: str) -> bool {
+    let n = value.len()
+    if n > MAX_LABEL_VALUE_LEN {
+        return false
+    }
+    for i in 0..n {
+        let b = value.byte(i)
+        let allowed = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == ':'
+            || b == '_'
+            || b == '.'
+            || b == '@'
+            || b == '/'
+            || b == '\\'
+            || b == '-'
+        if !allowed {
+            return false
+        }
+    }
+    true
+}
+
+pub fn normalize_and_validate_labels(labels: Map<str, str>, default_host: str) -> Option<Map<str, str>> {
+    let normalized = Map.new<str, str>()
+    for key in labels.keys_view() {
+        let val = labels.lookup(key) ?? ""
+        normalized.insert(key.clone(), val)
+    }
+    let current_host = normalized.lookup("host") ?? ""
+    if current_host.is_empty() {
+        normalized.insert("host", default_host.clone())
+    }
+    let host = normalized.lookup("host") ?? ""
+    if !is_valid_identifier(host) {
+        return .None
+    }
+    let alertname = normalized.lookup("alertname") ?? "none"
+    if !is_valid_identifier(alertname) {
+        return .None
+    }
+    for key in normalized.keys_view() {
+        let val = normalized.lookup(key) ?? ""
+        if !is_valid_label_value(val) {
+            return .None
+        }
+    }
+    .Some(normalized)
+}
+
+pub fn problem_key(labels: Map<str, str>) -> str {
+    let host = labels.lookup("host") ?? "null"
+    let alertname = labels.lookup("alertname") ?? "null"
+    let keys: Vec<str> = []
+    for key in labels.keys_view() {
+        keys.push(key.clone())
+    }
+    keys.sort()
+    let canonical = std.bytes.Bytes.new()
+    canonical.push_byte('{')
+    for i in 0..keys.len() {
+        if i > 0 {
+            canonical.push_byte(',')
+        }
+        let key = keys[i]
+        let val = labels.lookup(key) ?? ""
+        std.json.push_str(mut canonical, key)
+        canonical.push_byte(':')
+        std.json.push_str(mut canonical, val)
+    }
+    canonical.push_byte('}')
+    canonical.push_byte('\n')
+    let digest = std.crypto.sha256(canonical.view_of())
+    let hex = std.enc.hex_str(digest)
+    "$host/$alertname-${hex[0..16]}"
+}
+
+priv fn decode_label_object(cursor: std.json.Cursor, default_host: str) -> Option<Map<str, str>> fails { std.json.Bad } {
+    let labels = Map.new<str, str>()
+    let c = cursor
+    let valid_types = true
+    while c.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        let kind = field.value.kind()?
+        if kind is .Str {
+            labels.insert(key, field.value.as_str()?)
+        } else if kind is .Null && key == "host" {
+            labels.insert(key, "")
+        } else {
+            valid_types = false
+        }
+    }
+    if !valid_types {
+        return .None
+    }
+    normalize_and_validate_labels(labels, default_host)
+}
+
+priv fn decode_value_text(cursor: std.json.Cursor) -> str fails { std.json.Bad } {
+    match cursor.opt_field("value")? {
+        .None => "",
+        .Some(v) => match v.kind()? {
+            .Str => v.as_str()?,
+            .Number => {
+                let raw = v.raw()?
+                let decoded: Option<str> = try std.text.from_utf8_slice(raw)
+                decoded ?? ""
+            },
+            _ => "",
+        },
+    }
+}
+
+priv fn parse_alerts_cursor(raw: str, default_host: str) -> ParsedAlerts fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(raw))
+    let alerts_cursor = root.field("data")?.field("alerts")?
+    let alerts: Vec<FiringAlert> = []
+    let rejected: u64 = 0
+    while alerts_cursor.next_elem()? is .Some(item) {
+        let state = item.str_or("state", "")?
+        if state != "firing" {
+            continue
+        }
+        let valid_labels = match item.opt_field("labels")? {
+            .Some(labels_cursor) => decode_label_object(labels_cursor, default_host)?,
+            .None => normalize_and_validate_labels(Map.new<str, str>(), default_host),
+        }
+        let .Some(labels) = valid_labels else {
+            rejected += 1
+            continue
+        }
+        let summary = ""
+        let kind = ""
+        let target = ""
+        let objective_type = ""
+        let query = ""
+        let runbook = ""
+        let experience = ""
+        let part_of = ""
+        let notify_only = false
+        if item.opt_field("annotations")? is .Some(ann) {
+            summary = ann.str_or("summary", "")?
+            kind = ann.str_or("kind", "")?
+            target = ann.str_or("target", "")?
+            objective_type = ann.str_or("type", "")?
+            query = ann.str_or("query", "")?
+            runbook = ann.str_or("runbook", "")?
+            experience = ann.str_or("experience", "")?
+            part_of = ann.str_or("partOf", "")?
+            notify_only = ann.str_or("notifyOnly", "")? == "true"
+        }
+        alerts.push(FiringAlert {
+            labels: move labels,
+            summary,
+            kind,
+            value: decode_value_text(item)?,
+            target,
+            objective_type,
+            query,
+            runbook,
+            experience,
+            part_of,
+            notify_only,
+            active_at: item.str_or("activeAt", "")?,
+        })
+    }
+    ParsedAlerts { alerts, rejected }
+}
+
+pub fn parse_alerts_response(raw: str, default_host: str) -> ParsedAlerts fails { kintsugi.common.Trouble } {
+    parse_alerts_cursor(raw, default_host) catch {
+        std.json.Bad { .. } => fail kintsugi.common.trouble("could not parse Prometheus alerts response"),
+    }
+}
+
+priv fn parse_query_cursor(raw: str, default_host: str) -> ParsedMetrics fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(raw))
+    let result_cursor = root.field("data")?.field("result")?
+    let metrics: Vec<Map<str, str>> = []
+    let rejected: u64 = 0
+    while result_cursor.next_elem()? is .Some(item) {
+        let metric_cursor = item.field("metric")?
+        match decode_label_object(metric_cursor, default_host)? {
+            .Some(labels) => metrics.push(labels),
+            .None => rejected += 1,
+        }
+    }
+    ParsedMetrics { metrics, rejected }
+}
+
+pub fn parse_query_response(raw: str, default_host: str) -> ParsedMetrics fails { kintsugi.common.Trouble } {
+    parse_query_cursor(raw, default_host) catch {
+        std.json.Bad { .. } => fail kintsugi.common.trouble("could not parse Prometheus query response"),
+    }
+}
