@@ -68,7 +68,7 @@ You get one queued prompt per new problem, with its reading, target, and runbook
 - **What goes in:** firing alerts, read live each run, plus recovery queries against recent alert history.
 - **What comes out:** one queued prompt for the longest-firing non-alert-only problem on a machine with no agent working, and a try recorded at handoff, whatever the run's outcome.
 - **Who uses it:** the repair session service, which runs the agent.
-- The Blood checker under `src/alerts/` and its shared primitives under `src/escalate/` reach no one yet.
+- No timer or service calls the Blood checker yet, and its shared primitives serve only it.
   Nix wiring is deferred, so the timer still runs the shell checker.
 - **What it relies on:** labels that pass validation, and a reachable Prometheus.
 - Results with untrusted labels are rejected, counting only how many it dropped.
@@ -77,6 +77,7 @@ You get one queued prompt per new problem, with its reading, target, and runbook
 - The checker holds the queue: a problem that cleared while waiting never starts an agent.
 - While an agent has queued work on a machine, the checker hands out no new problem there; alert-only messages are not held back.
 - An alert-only problem (`notifyOnly`) gets one message to the person, saying no agent is working on it and answers start none, with no reminders and no try recorded; recovery closes it.
+- A failure handling one problem is logged and does not stop later problems in that run.
 
 ## Probe objectives
 
