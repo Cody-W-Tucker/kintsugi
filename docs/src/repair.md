@@ -47,6 +47,7 @@ flowchart TB
 | --- | --- | --- |
 | Default module | Builds Prometheus rules, probe timers and unclear alerts, the checker and session services, and the direct command | [nix/kintsugi.nix](../../nix/kintsugi.nix) |
 | Escalation scripts | Checker, session runner, direct reports, and shared message building | [nix/escalate/](../../nix/escalate/) |
+| Skill | How an agent works one repair session to a verified fix | [skills/kintsugi-repair/](../../skills/kintsugi-repair/) |
 
 ## Alert checker
 

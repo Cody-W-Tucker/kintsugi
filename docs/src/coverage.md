@@ -32,6 +32,7 @@ flowchart TB
 | kin program | Reports over every NixOS host of the flake and its Home Manager users | [nix/kin/kin.sh](../../nix/kin/kin.sh) |
 | Needs tree | Groups needs by name across hosts and nests them by `partOf` | [nix/kin/needs-tree.jq](../../nix/kin/needs-tree.jq) |
 | kin wiring | The `kin` package with its reading and rendering helpers | [nix/kin/default.nix](../../nix/kin/default.nix) |
+| Skill | How an agent traces a component to its purpose in the reports | [skills/kintsugi-coverage/](../../skills/kintsugi-coverage/) |
 
 ## Components
 
