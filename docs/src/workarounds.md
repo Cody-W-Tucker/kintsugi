@@ -83,7 +83,7 @@ When a system starts running with a different `flake.lock`, the objective runs i
 - The timer still ticks hourly, but with an unchanged lock file it only compares the recorded hash and stops.
 - A failed probe run is tried again at the next tick, instead of waiting for another update.
 - **What it relies on:** the probe fetches the newest commit of the default branch of the checkout in `agent.directory`, leaving its checked-out files untouched.
-- **What you can change:** whether `workarounds.flake` is set, and what the agent is told about workarounds.
+- **What you can change:** whether `workarounds.flake` is set.
 - With `workarounds.flake` unset, no objective runs, and updating the system stays the only prompt to remove one.
 - The agent confirms the breakage is gone before removing, merges a confirmed removal whose checks pass, and asks when only the person can judge.
 - `--json` leaves out a workaround another host still needs, unless it is past its review date or its test could not tell.

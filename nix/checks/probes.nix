@@ -38,7 +38,9 @@ let
     lib.removeSuffix " --if-due" config.systemd.services.${probe config}.serviceConfig.ExecStart;
   rules =
     config:
-    (builtins.fromJSON (builtins.unsafeDiscardStringContext (lib.concatStrings config.services.prometheus.rules))).groups;
+    (builtins.fromJSON (
+      builtins.unsafeDiscardStringContext (lib.concatStrings config.services.prometheus.rules)
+    )).groups;
   ruleNamed =
     config: name:
     lib.findFirst (rule: rule.alert == name) (throw "no ${name} rule") (
@@ -48,7 +50,8 @@ let
   unclear = ruleNamed before "none-to-act-on-unclear";
 in
 assert unclear.labels.need == "workarounds";
-assert unclear.expr
+assert
+  unclear.expr
   == ''kintsugi_probe_success{need="workarounds",objective="none-to-act-on"} == 0 or absent(kintsugi_probe_last_run_seconds{need="workarounds",objective="none-to-act-on"})'';
 pkgs.runCommandLocal "kintsugi-probes" {
   nativeBuildInputs = [
