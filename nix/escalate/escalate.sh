@@ -39,6 +39,10 @@ if [ -n "$protocol" ] && ! find_protocol "$protocol" >/dev/null; then
   echo "escalate: the protocol $protocol is not approved on this machine, so the agent gets this without it" >&2
   protocol=""
 fi
+if [ -n "$protocol" ] && grep -qxF -- "$protocol" "$REPAIR_DIR"/ses_kintsugi_*/protocol 2>/dev/null; then
+  echo "escalate: the protocol $protocol is already running and reports this failure itself" >&2
+  exit 0
+fi
 session=$(new_session)
 title=${summary%%. *}
 task=$(notify_as "$session" ask --quiet "${title:0:180}" <<<"$base"$'\n\n'"An agent is working on this and closes it once it is fixed.") || true

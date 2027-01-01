@@ -30,6 +30,8 @@ until_posted() {
 }
 
 start left-alone "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" reboot-required
+./escalate-left-alone --protocol package-conflict updates "The retry failed too." ""
+[ "$(find state-left-alone/repair-sessions -name protocol | wc -l)" = 1 ] || fail "a running protocol was started twice"
 ./sessions-left-alone &
 running=$!
 until_posted "only needs a reboot"
@@ -59,4 +61,4 @@ kill "$running"
 [ ! -e "$STUBS/diagnose.in" ] || fail "a version nobody approved was used"
 grep -qF "HOST INSTRUCTIONS" "$STUBS/agent.in" || fail "the ordinary agent lost its instructions"
 
-touch "$out"
+touch "${out:?}"
