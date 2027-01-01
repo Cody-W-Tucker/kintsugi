@@ -145,9 +145,9 @@ pub layer Live(move session: str): package_conflict.Desk needs {
         let units = setting("UNITS")?.split(" ")
         let retrying = states([setting("RETRY_UNIT")?])?
         let states = states(units)?
-        if retrying.contains("activating") || states.contains("activating") || states.contains("deactivating") {
+        if retrying.contains("activating") || retrying.contains("deactivating") || states.contains("activating") || states.contains("deactivating") {
             .Running
-        } else if states.contains("failed") {
+        } else if retrying.contains("failed") || states.contains("failed") {
             .Failed
         } else {
             .Healthy

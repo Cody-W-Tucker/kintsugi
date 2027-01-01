@@ -20,13 +20,16 @@ start() {
   sed "s|/var/lib/kintsugi|$PWD/state-$1|g" "$3" >"sessions-$1"
   chmod +x "escalate-$1" "sessions-$1"
   echo "$4" >"$STUBS/diagnosis"
-  echo failed >"$STUBS/state"
+  printf 'failed\n' >"$STUBS/state-build"
+  printf 'inactive\n' >"$STUBS/state-upgrade"
+  printf 'inactive\n' >"$STUBS/state-kintsugi-package-conflict-retry.service"
   "./escalate-$1" --protocol package-conflict updates "The overnight build failed." "Fix it carefully."
 }
 
 until_posted() {
-  local _
-  for _ in $(seq 120); do
+  local _ limit
+  limit=${2:-120}
+  for _ in $(seq "$limit"); do
     if grep -q "$1" "$STUBS/posts" 2>/dev/null; then
       return 0
     fi
@@ -92,6 +95,25 @@ until_posted "The retry succeeded"
 kill "$running"
 grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the merged repair was not retried"
 grep -qF "Fix it carefully." "$STUBS/agent.in" || fail "the repair agent lost the host's instructions"
+
+start never-started "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+echo failed >"$STUBS/retry-outcome"
+./sessions-never-started &
+running=$!
+until_posted "The retry failed."
+kill "$running"
+grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the retry was not started"
+if grep -q "retry succeeded" "$STUBS/posts"; then
+  fail "a retry that never started a unit was reported as succeeded"
+fi
+
+start activating "$APPROVED_ESCALATE" "$APPROVED_SESSIONS" transient
+echo activating >"$STUBS/retry-outcome"
+./sessions-activating &
+running=$!
+until_posted "The retry succeeded" 180
+kill "$running"
+grep -qx "kintsugi-package-conflict-retry.service" "$STUBS/retried" || fail "the retry was not started"
 
 start outdated "$OUTDATED_ESCALATE" "$OUTDATED_SESSIONS" reboot-required
 ./sessions-outdated &

@@ -2,6 +2,27 @@
 set -euo pipefail
 cd "$STUBS"
 name=${0##*/}
+
+set_state() {
+  local unit="$1"
+  shift
+  printf '%s\n' "$@" >"state-$unit"
+}
+
+show_state() {
+  local unit="$1"
+  local file="state-$unit"
+  if [ ! -f "$file" ]; then
+    echo inactive
+    return
+  fi
+  head -n 1 "$file"
+  if [ -n "$(sed -n '2p' "$file")" ]; then
+    tail -n +2 "$file" >"$file.tmp"
+    mv "$file.tmp" "$file"
+  fi
+}
+
 case "${name#*-}" in
   agent)
     cat >>agent.in
@@ -20,10 +41,49 @@ case "${name#*-}" in
   journalctl) echo "the build log" ;;
   systemctl)
     case "$1" in
-      show) cat state ;;
+      show)
+        skip=""
+        for arg in "$@"; do
+          if [ -n "$skip" ]; then
+            skip=""
+            continue
+          fi
+          case "$arg" in
+            show | --value | --property=*) ;;
+            --property) skip="yes" ;;
+            *) show_state "$arg" ;;
+          esac
+        done
+        ;;
       start)
-        echo "${*: -1}" >>retried
-        echo inactive >state
+        unit="${*: -1}"
+        echo "$unit" >>retried
+        case "$unit" in
+          kintsugi-package-conflict-retry.service)
+            outcome=inactive
+            if [ -f retry-outcome ]; then
+              outcome=$(cat retry-outcome)
+            fi
+            case "$outcome" in
+              failed)
+                set_state build inactive
+                set_state upgrade inactive
+                set_state "$unit" failed
+                ;;
+              activating)
+                set_state build failed inactive
+                set_state upgrade inactive
+                set_state "$unit" activating inactive
+                ;;
+              *)
+                set_state build inactive
+                set_state upgrade inactive
+                set_state "$unit" inactive
+                ;;
+            esac
+            ;;
+          *) set_state "$unit" inactive ;;
+        esac
         ;;
     esac
     ;;
