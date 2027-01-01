@@ -273,36 +273,23 @@ priv fn send_person_ask(
 } fails { kintsugi.common.Trouble } {
     let title = format_ask_title(plan.headline, alert.summary)
     let details = "$block\n\nChecked on ${format_checked_date()}. ${plan.footer}"
-    match kintsugi.escalate.Board.ask(session, title, details, false) {
-        .Created { task_id } => {
-            if !task_id.is_empty() {
-                AlertStore.write_line(plan.record, task_id)?
-                if plan.is_left_to_person {
-                    AlertStore.write_line("${plan.record}.session", session)?
-                }
-                AlertStore.touch("$problem.session")?
-            } else {
-                AlertStore.touch(plan.record)?
-                AlertStore.touch("$problem.session")?
-            }
-            true
-        },
-        .FallbackOnly => {
-            AlertStore.touch(plan.record)?
-            AlertStore.touch("$problem.session")?
-            true
-        },
-        .Failed { task_id } => {
-            if task_id is .Some(id) && !id.is_empty() {
-                AlertStore.write_line(plan.record, id)?
-                if plan.is_left_to_person {
-                    AlertStore.write_line("${plan.record}.session", session)?
-                }
-                AlertStore.touch("$problem.session")?
-            }
-            false
-        },
+    let outcome = kintsugi.escalate.Board.ask(session, title, details, false)
+    let (task_id, succeeded): (Option<str>, bool) = match outcome {
+        .Created { task_id: id } => (.Some(id), true),
+        .FallbackOnly { task_id: id } => (.Some(id), true),
+        .Failed { task_id } => (task_id, false),
     }
+    if task_id is .Some(id) && !id.is_empty() {
+        AlertStore.write_line(plan.record, id)?
+        if plan.is_left_to_person {
+            AlertStore.write_line("${plan.record}.session", session)?
+        }
+        AlertStore.touch("$problem.session")?
+    } else if succeeded {
+        AlertStore.touch(plan.record)?
+        AlertStore.touch("$problem.session")?
+    }
+    succeeded
 }
 
 priv fn process_alert(alert: FiringAlert, host: str, config: CheckerConfig) -> bool needs {

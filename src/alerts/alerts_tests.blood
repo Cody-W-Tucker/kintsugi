@@ -118,7 +118,7 @@ priv layer ScriptedEnv(move state: std.sync.Shared<std.sync.Mutex<FakeState>>):
                 } else {
                     .Created { task_id: task_id.clone() }
                 },
-                .FallbackOnly => .FallbackOnly,
+                .FallbackOnly { task_id } => .FallbackOnly { task_id: task_id.clone() },
                 .Failed { task_id } => .Failed { task_id: task_id.clone() },
             }
         })
@@ -769,10 +769,37 @@ test "fallback-only notify exits 0 and hard failure exits 1 preserving partial t
           }
         }
         """))
-        Harness.set_ask_outcome(.FallbackOnly)
+        Harness.set_ask_outcome(.FallbackOnly { task_id: "fallback-9" })
         assert kintsugi.alerts.run_check(default_config())? == 0
         assert Harness.has_file("$key/told-person")
-        assert (Harness.read_file("$key/told-person") ?? "") == ""
+        assert (Harness.read_file("$key/told-person") ?? "").trim() == "fallback-9"
+    }
+
+    provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
+        let key = kintsugi.alerts.problem_key(map_of([("alertname", "flaky"), ("host", "nas")]))
+        Harness.put_file("$key.session", "ses_tries\n", BASE_TIME_S)
+        Harness.put_file("$key.agent-try-1", "", BASE_TIME_S - 300)
+        Harness.put_file("$key.agent-try-2", "", BASE_TIME_S - 200)
+        Harness.put_file("$key.agent-try-3", "", BASE_TIME_S - 100)
+        Harness.set_ask_outcome(.FallbackOnly { task_id: "ltp-fallback-9" })
+        Harness.set_alerts_json(.Some("""
+        {
+          "status": "success",
+          "data": {
+            "alerts": [
+              {
+                "state": "firing",
+                "activeAt": "2026-04-10T11:00:00Z",
+                "labels": {"alertname": "flaky", "host": "nas"},
+                "annotations": {"summary": "Keeps failing."}
+              }
+            ]
+          }
+        }
+        """))
+        assert kintsugi.alerts.run_check(default_config())? == 0
+        assert (Harness.read_file("$key.left-to-person") ?? "").trim() == "ltp-fallback-9"
+        assert (Harness.read_file("$key.left-to-person.session") ?? "").trim() == "ses_tries"
     }
 
     provide { std.sys.Stdio.Capture, ScriptedEnv(new_fake_state()) } {
