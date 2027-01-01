@@ -12,8 +12,7 @@ let
       hash = "sha256-23VckSod5UFSuhy3vrzAz3JmNWQW308p5lDfO66Wo4c=";
     };
   };
-  release =
-    releases.${system} or (throw "Kintsugi needs Blood, which has no release for ${system}");
+  release = releases.${system} or (throw "Kintsugi needs Blood, which has no release for ${system}");
   installCompilerSh = builtins.readFile ./protocols/install-compiler.sh;
 in
 pkgs.stdenvNoCC.mkDerivation (
