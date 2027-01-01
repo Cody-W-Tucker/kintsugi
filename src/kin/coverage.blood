@@ -1,0 +1,104 @@
+namespace kintsugi.kin
+
+pub struct HostDiff {
+    pub fresh_uncovered: Vec<str>
+    pub newly_missing: Vec<str>
+}
+
+pub fn host_coverage_sections(host: str, report: HostCoverage) -> Vec<Section> {
+    let sections: Vec<Section> = []
+    let uncovered_lines: Vec<str> = []
+    for item in report.uncovered {
+        uncovered_lines.push("  ${item.component} (${std.text.join(item.at, ", ")})")
+    }
+    sections.push(Section {
+        heading: "$host: ${report.components} components, ${report.uncovered.len()} uncovered, which no need explains:",
+        lines: uncovered_lines,
+    })
+    if !report.missing.is_empty() {
+        let missing_lines: Vec<str> = []
+        for item in report.missing {
+            missing_lines.push("  `${item.need}` names ${item.component}")
+        }
+        sections.push(Section {
+            heading: "$host: needs with a missing component. Name what serves each one now, or delete the need:",
+            lines: missing_lines,
+        })
+    }
+    let unwatched_lines: Vec<str> = []
+    for need in report.needs {
+        if !need.watched {
+            unwatched_lines.push("  ${need.name}: ${need.experience}")
+        }
+    }
+    if !unwatched_lines.is_empty() {
+        sections.push(Section {
+            heading: "$host: ${report.needs.len()} needs, ${unwatched_lines.len()} unwatched, with no objective or alert of their own:",
+            lines: unwatched_lines,
+        })
+    }
+    sections
+}
+
+pub fn diff_host_coverage(host: str, base: HostCoverage, current: HostCoverage) -> HostDiff {
+    let base_names: Set<str> = Set.new()
+    for name in base.names {
+        let _ = base_names.insert(name.clone())
+    }
+    let added: Set<str> = Set.new()
+    for name in current.names {
+        if !base_names.contains(name) {
+            let _ = added.insert(name.clone())
+        }
+    }
+    let fresh_uncovered: Vec<str> = []
+    if !added.is_empty() {
+        for item in current.uncovered {
+            if added.contains(item.component) {
+                fresh_uncovered.push("  $host: ${item.component} (${std.text.join(item.at, ", ")})")
+            }
+        }
+    }
+    let base_missing: Set<str> = Set.new()
+    for item in base.missing {
+        let _ = base_missing.insert("${item.need}\t${item.component}")
+    }
+    let newly_missing: Vec<str> = []
+    for item in current.missing {
+        let key = "${item.need}\t${item.component}"
+        if !base_missing.contains(key) {
+            newly_missing.push("  $host: `${item.need}` named ${item.component}")
+        }
+    }
+    HostDiff {
+        fresh_uncovered,
+        newly_missing,
+    }
+}
+
+pub fn changed_report_sections(
+    move unread: Vec<str>,
+    move fresh: Vec<str>,
+    move missing: Vec<str>,
+) -> Vec<Section> {
+    let sections: Vec<Section> = []
+    if !unread.is_empty() {
+        sections.push(Section {
+            heading: "Could not compare these hosts with the base, so their components are not listed. Reading a host's components and needs failed, though the host may still build:",
+            lines: unread,
+        })
+    }
+    if !fresh.is_empty() {
+        sections.push(Section {
+            heading: "Uncovered components this change adds, which no need explains. Nothing in the project uses them, so their reason lives outside the code. Where someone relies on one and the reason is not obvious, declare the need in kintsugi.needs beside the code that serves it; otherwise leave it:",
+            lines: fresh,
+        })
+    }
+    if !missing.is_empty() {
+        sections.push(Section {
+            heading: "Needs this change leaves with a missing component, which the host does not have. Name what serves each one now in its servedBy, or delete the need if nobody relies on it anymore:",
+            lines: missing,
+        })
+    }
+    sections
+}

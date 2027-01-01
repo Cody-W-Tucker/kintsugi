@@ -1,0 +1,362 @@
+namespace kintsugi.kin.live
+
+const PROBE_TIMEOUT_NS: u64 = 600_000_000_000
+
+priv fn run_captured(program: str, args: [str], cwd: str) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    .Some(out)
+}
+
+priv fn exit_is_zero(status: std.sys.Exit) -> bool {
+    status is .Code { code: 0 }
+}
+
+priv fn missing_nixos_configurations(stderr: str) -> bool {
+    for line in stderr.lines() {
+        let start = line.find("does not provide attribute ") catch {
+            NotFound {} => continue,
+        }
+        let rest = line[start..line.len()]
+        if rest.contains("'nixosConfigurations'") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_string_array(raw: str) -> Option<Vec<str>> {
+    let doc = std.json.Doc.parse(raw) catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root = doc.root()
+    if !root.is_array() {
+        return .None
+    }
+    let out: Vec<str> = []
+    let it = root.elems()
+    while it.next(root) is .Some(elem) {
+        let name = elem.as_str() ?? return .None
+        out.push(name)
+    }
+    .Some(out)
+}
+
+priv fn parse_flake_metadata_path(raw: str) -> Option<str> {
+    let doc = std.json.Doc.parse(raw) catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let root = doc.root()
+    let path_node = root.get("path") ?? return .None
+    let path = path_node.as_str() ?? return .None
+    if path.is_empty() {
+        .None
+    } else {
+        .Some(path)
+    }
+}
+
+priv fn read_expr_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+pub fn resolve_repo_root() -> str needs { std.sys.Fs, std.sys.Process } fails { kintsugi.common.Trouble } {
+    if run_captured("git", ["rev-parse", "--show-toplevel"], "") is .Some(out) {
+        if exit_is_zero(out.status) {
+            let trimmed = out.stdout.trim()
+            if !trimmed.is_empty() {
+                return trimmed
+            }
+        }
+    }
+    std.sys.Fs.resolve(".") catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not resolve working directory"),
+    }
+}
+
+pub fn coverage_cache_dir(root: str, coverage_nix_path: str) -> str needs { std.sys.Env } fails { kintsugi.common.Trouble } {
+    let state_base = match kintsugi.common.optional_env("XDG_STATE_HOME") {
+        .Some(dir) => dir,
+        .None => {
+            let home = kintsugi.common.required_env("HOME")?
+            "$home/.local/state"
+        },
+    }
+    let base_name = std.path.file_name(coverage_nix_path) catch {
+        NotFound {} => coverage_nix_path.clone(),
+    }
+    let prefix = kintsugi.kin.first_n_chars(base_name, 12)
+    let root_hash = kintsugi.kin.sha256_hex_16(root)
+    "$state_base/kintsugi/coverage/$prefix-$root_hash"
+}
+
+pub layer LiveNixEval(move coverage_nix_path: str, move workarounds_nix_path: str): kintsugi.kin.NixEval needs {
+    std.sys.Fs,
+    std.sys.Process,
+} {
+    fn flake_hosts(flake_ref: str) -> kintsugi.kin.HostListOutcome {
+        let .Some(out) = run_captured(
+            "nix",
+            ["eval", "--option", "warn-dirty", "false", "--json", "$flake_ref#nixosConfigurations", "--apply", "builtins.attrNames"],
+            "",
+        ) else {
+            return .EvalFailed
+        }
+        if exit_is_zero(out.status) {
+            match parse_string_array(out.stdout) {
+                .Some(hosts) => .Hosts { hosts },
+                .None => .EvalFailed,
+            }
+        } else if missing_nixos_configurations(out.stderr) {
+            .Hosts { hosts: [] }
+        } else {
+            .EvalFailed
+        }
+    }
+
+    fn host_components(flake_ref: str, host: str) -> kintsugi.kin.RawEvalOutcome {
+        if coverage_nix_path.is_empty() {
+            return .Failed { stderr: "error: KIN_COVERAGE_NIX is not set" }
+        }
+        let .Some(expr) = read_expr_file(coverage_nix_path) else {
+            return .Failed { stderr: "error: could not read $coverage_nix_path" }
+        }
+        let .Some(meta_out) = run_captured(
+            "nix",
+            ["flake", "metadata", "--option", "warn-dirty", "false", "--json", flake_ref.clone()],
+            "",
+        ) else {
+            return .Failed { stderr: "" }
+        }
+        if !exit_is_zero(meta_out.status) {
+            return .Failed { stderr: "" }
+        }
+        let .Some(src) = parse_flake_metadata_path(meta_out.stdout) else {
+            return .Failed { stderr: "" }
+        }
+        let .Some(eval_out) = run_captured(
+            "nix",
+            [
+                "eval",
+                "--option",
+                "warn-dirty",
+                "false",
+                "--json",
+                "$flake_ref#nixosConfigurations.\"$host\"",
+                "--apply",
+                "($expr) \"$src\"",
+            ],
+            "",
+        ) else {
+            return .Failed { stderr: "" }
+        }
+        if exit_is_zero(eval_out.status) {
+            .Evaluated { json: eval_out.stdout }
+        } else {
+            .Failed { stderr: eval_out.stderr }
+        }
+    }
+
+    fn host_workarounds(flake_ref: str, host: str) -> kintsugi.kin.RawEvalOutcome {
+        if workarounds_nix_path.is_empty() {
+            return .Failed { stderr: "error: KIN_WORKAROUNDS_NIX is not set" }
+        }
+        let .Some(expr) = read_expr_file(workarounds_nix_path) else {
+            return .Failed { stderr: "error: could not read $workarounds_nix_path" }
+        }
+        let .Some(eval_out) = run_captured(
+            "nix",
+            [
+                "eval",
+                "--option",
+                "warn-dirty",
+                "false",
+                "--json",
+                "$flake_ref#nixosConfigurations.\"$host\"",
+                "--apply",
+                expr,
+            ],
+            "",
+        ) else {
+            return .Failed { stderr: "" }
+        }
+        if exit_is_zero(eval_out.status) {
+            .Evaluated { json: eval_out.stdout }
+        } else {
+            .Failed { stderr: eval_out.stderr }
+        }
+    }
+}
+
+pub layer LiveGit(): kintsugi.kin.Git needs { std.sys.Process } {
+    fn upstream_base(root: str) -> Option<str> {
+        let branch = match run_captured("git", ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], root) {
+            .Some(out) => {
+                let candidate = out.stdout.trim()
+                if exit_is_zero(out.status) && !candidate.is_empty() {
+                    candidate
+                } else {
+                    "origin/main"
+                }
+            },
+            .None => "origin/main",
+        }
+        if run_captured("git", ["merge-base", "HEAD", branch], root) is .Some(out) {
+            let rev = out.stdout.trim()
+            if exit_is_zero(out.status) && !rev.is_empty() {
+                return .Some(rev)
+            }
+        }
+        if run_captured("git", ["rev-parse", "-q", "--verify", "HEAD"], root) is .Some(out) {
+            let rev = out.stdout.trim()
+            if exit_is_zero(out.status) && !rev.is_empty() {
+                return .Some(rev)
+            }
+        }
+        .None
+    }
+
+    fn has_nix_changes(root: str, base: str) -> bool {
+        if run_captured("git", ["diff", base.clone(), "--name-only", "--", "*.nix", "flake.lock"], root) is .Some(out) {
+            if !out.stdout.trim().is_empty() {
+                return true
+            }
+        }
+        if run_captured("git", ["ls-files", "--others", "--exclude-standard", "--", "*.nix", "flake.lock"], root) is .Some(out) {
+            if !out.stdout.trim().is_empty() {
+                return true
+            }
+        }
+        false
+    }
+
+    fn commit_exists(root: str, rev: str) -> bool {
+        match run_captured("git", ["cat-file", "-e", "$rev^{commit}"], root) {
+            .Some(out) => exit_is_zero(out.status),
+            .None => false,
+        }
+    }
+
+    fn file_exists_at_rev(root: str, rev: str, path: str) -> bool {
+        match run_captured("git", ["cat-file", "-e", "$rev:$path"], root) {
+            .Some(out) => exit_is_zero(out.status),
+            .None => false,
+        }
+    }
+}
+
+priv fn make_probe_home() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let base = std.sys.temp_dir()
+    let (pid, nonce) = std.sys.Fs.temp_seed("kintsugi-probe")
+    for attempt in 0..64u64 {
+        let candidate = std.path.join(base, "kintsugi-probe-$pid-${nonce + attempt}")
+        let created = try {
+            std.sys.Fs.create_dir_mode(candidate, 448)?
+            true
+        } catch {
+            std.sys.IoError { kind, .. } => if kind is .Exists {
+                false
+            } else {
+                return .None
+            },
+        }
+        if created {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
+priv fn probe_env_with_home(home: str) -> Option<Vec<str>> needs { std.sys.Env } {
+    let snapshot = std.sys.Env.snapshot()
+    let updated = snapshot.set("HOME", home) catch {
+        std.Malformed { .. } => return .None,
+    }
+    let out: Vec<str> = []
+    for entry in updated.entries_bytes() {
+        let key = entry.key.to_str() catch {
+            std.Malformed { .. } => continue,
+        }
+        let val = entry.value.to_str() catch {
+            std.Malformed { .. } => continue,
+        }
+        out.push("$key=$val")
+    }
+    .Some(out)
+}
+
+pub layer LiveProbeRunner(): kintsugi.kin.ProbeRunner needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    fn run_probe(root: str, host: str, attr: str, program: str) -> kintsugi.kin.ProbeOutcome {
+        let .Some(build_out) = run_captured(
+            "nix",
+            ["build", "--option", "warn-dirty", "false", "--no-link", "$root#nixosConfigurations.\"$host\".$attr"],
+            "",
+        ) else {
+            return .BuildFailed { stderr: "" }
+        }
+        if !exit_is_zero(build_out.status) {
+            return .BuildFailed { stderr: "${build_out.stdout}\n${build_out.stderr}" }
+        }
+        let .Some(home) = make_probe_home() else {
+            return .FailedWithStatus { code: 1 }
+        }
+        defer {
+            std.sys.Fs.remove_tree(home) catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("kin: could not remove temporary probe directory $home"),
+            }
+        }
+        let cmd = std.sys.command(program)
+        std.sys.in_dir(mut cmd, home)
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        std.sys.timeout(mut cmd, PROBE_TIMEOUT_NS)
+        if probe_env_with_home(home) is .Some(env_entries) {
+            cmd.env = .Some(env_entries)
+        }
+        let run_out = std.sys.Process.run_status(cmd) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut {
+                    return .FailedWithStatus { code: 124 }
+                }
+                return .FailedWithStatus { code: 127 }
+            },
+        }
+        if run_out.timed_out {
+            return .FailedWithStatus { code: 124 }
+        }
+        match run_out.status {
+            .Code { code: 0 } => .StillBreaks,
+            .Code { code: 1 } => .Fixed,
+            .Code { code } => .FailedWithStatus { code: code.to_i32() },
+            .Signal { number } => .FailedWithStatus { code: 128 + number.to_i32() },
+            .Unknown => .FailedWithStatus { code: 1 },
+        }
+    }
+}
+
+pub layer LiveToday(): kintsugi.kin.Today needs { std.sys.Clock } {
+    fn ymd() -> str {
+        let now = std.sys.Clock.wall()
+        let dt = std.time.local(now) catch {
+            std.sys.IoError { .. } => std.time.utc(now),
+        }
+        std.time.format_date(dt.date)
+    }
+}

@@ -1,0 +1,421 @@
+namespace kintsugi.kin
+
+const CHANGED_MAX_CONCURRENCY: u64 = 8
+
+priv struct EvalJob {
+    host: str
+    is_base: bool
+    cache_path: str
+}
+
+priv struct EvalJobResult {
+    host: str
+    is_base: bool
+    outcome: RawEvalOutcome
+}
+
+priv struct BaseCompareContext {
+    root: str
+    base: str
+    baseref: str
+    cache_dir: str
+}
+
+priv enum BaseHostsOutcome {
+    Ready { hosts: Vec<str> }
+    EvalFailed
+}
+
+priv fn has_flake_nix(root: str) -> bool needs { std.sys.Fs } {
+    let path = std.path.OsPath.from_str("$root/flake.nix")
+    let st = std.sys.Fs.stat_follow_os(path) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    st.kind == .File
+}
+
+priv fn read_non_empty_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let content = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    if content.is_empty() {
+        .None
+    } else {
+        .Some(content)
+    }
+}
+
+priv fn parse_host_lines(text: str) -> Vec<str> {
+    let hosts: Vec<str> = []
+    for line in text.lines() {
+        if !line.is_empty() {
+            hosts.push(line.clone())
+        }
+    }
+    hosts
+}
+
+priv fn ok_stdout(text: str) -> CommandResult {
+    CommandResult { stdout: text.clone(), stderr: "", exit_code: 0 }
+}
+
+pub fn run_coverage(root: str) -> CommandResult needs { NixEval, std.sys.Fs } {
+    if !has_flake_nix(root) {
+        return ok_stdout("No NixOS hosts, so no components to show.\n")
+    }
+    let hosts = match NixEval.flake_hosts(root) {
+        .EvalFailed => return ok_stdout("The flake does not evaluate, so its hosts and components are unknown. nix eval .#nixosConfigurations shows why.\n"),
+        .Hosts { hosts } => hosts,
+    }
+    if hosts.is_empty() {
+        return ok_stdout("No NixOS hosts, so no components to show.\n")
+    }
+    let sections: Vec<Section> = []
+    for host in hosts {
+        match NixEval.host_components(root, host) {
+            .Failed { stderr } => {
+                sections.push(Section {
+                    heading: "The components and needs of $host could not be read, though it may still build: ${extract_nix_reason(stderr)}",
+                    lines: [],
+                })
+            },
+            .Evaluated { json } => {
+                let parsed = parse_host_coverage(host, json) catch {
+                    kintsugi.common.Trouble { .. } => {
+                        sections.push(Section {
+                            heading: "The components and needs of $host could not be read, though it may still build: nix printed no error",
+                            lines: [],
+                        })
+                        continue
+                    },
+                }
+                for section in host_coverage_sections(host, parsed) {
+                    sections.push(section.clone())
+                }
+            },
+        }
+    }
+    ok_stdout(format_sections(sections.view_of()))
+}
+
+priv fn load_base_hosts(
+    ctx: BaseCompareContext,
+) -> BaseHostsOutcome needs { NixEval, Git, std.sys.Fs } fails { kintsugi.common.Trouble } {
+    let cache_path = "${ctx.cache_dir}/${ctx.base}-hosts.list"
+    let exists = std.sys.Fs.exists(cache_path) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if exists {
+        let content = std.sys.Fs.read_text(cache_path) catch {
+            std.sys.IoError { .. } => return .EvalFailed,
+            std.Malformed { .. } => return .EvalFailed,
+        }
+        return .Ready { hosts: parse_host_lines(content) }
+    }
+    if !Git.commit_exists(ctx.root, ctx.base) {
+        return .EvalFailed
+    }
+    if !Git.file_exists_at_rev(ctx.root, ctx.base, "flake.nix") {
+        return .Ready { hosts: [] }
+    }
+    match NixEval.flake_hosts(ctx.baseref) {
+        .EvalFailed => .EvalFailed,
+        .Hosts { hosts } => {
+            let joined = std.text.join(hosts, "\n")
+            std.sys.Fs.write_atomic(cache_path, std.bytes.of_str(joined)) catch {
+                std.sys.IoError { .. } => fail kintsugi.common.trouble("could not write $cache_path"),
+            }
+            .Ready { hosts }
+        },
+    }
+}
+
+pub fn run_coverage_changed(
+    root: str,
+    cache_dir: str,
+) -> CommandResult needs { NixEval, Git, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { kintsugi.common.Trouble } {
+    if !has_flake_nix(root) {
+        return ok_stdout("")
+    }
+    let .Some(base) = Git.upstream_base(root) else {
+        return ok_stdout("")
+    }
+    if !Git.has_nix_changes(root, base) {
+        return ok_stdout("")
+    }
+    let hosts = match NixEval.flake_hosts(root) {
+        .EvalFailed => return ok_stdout("Could not compare components with the base, so nothing is listed: the current flake does not evaluate. nix eval .#nixosConfigurations shows why.\n"),
+        .Hosts { hosts } => hosts,
+    }
+    if hosts.is_empty() {
+        return ok_stdout("")
+    }
+    let baseref = "git+file://$root?rev=$base"
+    std.sys.Fs.make_dir_all(cache_dir) catch {
+        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create cache directory $cache_dir"),
+    }
+    let base_ctx = BaseCompareContext {
+        root: root.clone(),
+        base: base.clone(),
+        baseref: baseref.clone(),
+        cache_dir: cache_dir.clone(),
+    }
+    let base_hosts = match load_base_hosts(base_ctx)? {
+        .EvalFailed => return ok_stdout("Could not compare ${std.text.join(hosts, ", ")} with the base, so nothing is listed: the base flake does not evaluate. nix eval \"$baseref#nixosConfigurations\" shows why.\n"),
+        .Ready { hosts: bh } => bh,
+    }
+    let base_host_set: Set<str> = Set.new()
+    for host in base_hosts {
+        let _ = base_host_set.insert(host.clone())
+    }
+    let cached_base: Map<str, str> = Map.new()
+    let jobs: Vec<EvalJob> = []
+    for host in hosts {
+        let key = sha256_hex_16(host)
+        jobs.push(EvalJob { host: host.clone(), is_base: false, cache_path: "" })
+        if base_host_set.contains(host) {
+            let base_cache = "$cache_dir/$base-$key.json"
+            if read_non_empty_file(base_cache) is .Some(raw) {
+                cached_base.insert(host.clone(), raw)
+            } else {
+                jobs.push(EvalJob { host: host.clone(), is_base: true, cache_path: base_cache })
+            }
+        }
+    }
+    let worker_results = std.tasks.for_n_bounded<EvalJobResult>(
+        jobs.len(),
+        CHANGED_MAX_CONCURRENCY,
+        |idx: u64| -> EvalJobResult {
+            let job = jobs[idx]
+            let target_ref = if job.is_base { baseref } else { root }
+            let outcome = NixEval.host_components(target_ref, job.host)
+            if job.is_base {
+                if outcome is .Evaluated { json } {
+                    std.sys.Fs.write_atomic(job.cache_path, std.bytes.of_str(json)) catch {
+                        std.sys.IoError { .. } => std.sys.Stdio.eprintln("kin: could not write coverage cache ${job.cache_path}"),
+                    }
+                }
+            }
+            EvalJobResult {
+                host: job.host.clone(),
+                is_base: job.is_base,
+                outcome,
+            }
+        },
+    )
+    let current_map: Map<str, RawEvalOutcome> = Map.new()
+    let base_map: Map<str, RawEvalOutcome> = Map.new()
+    for res in worker_results {
+        if res.is_base {
+            base_map.insert(res.host.clone(), res.outcome.clone())
+        } else {
+            current_map.insert(res.host.clone(), res.outcome.clone())
+        }
+    }
+    let unread: Vec<str> = []
+    let fresh: Vec<str> = []
+    let missing: Vec<str> = []
+    for host in hosts {
+        let current_cov = match current_map.lookup(host) {
+            .Some(.Evaluated { json }) => {
+                if json.is_empty() {
+                    unread.push("  $host, current version: nix printed no error")
+                    continue
+                }
+                parse_host_coverage(host, json) catch {
+                    kintsugi.common.Trouble { .. } => {
+                        unread.push("  $host, current version: nix printed no error")
+                        continue
+                    },
+                }
+            },
+            .Some(.Failed { stderr }) => {
+                unread.push("  $host, current version: ${extract_nix_reason(stderr)}")
+                continue
+            },
+            .None => {
+                unread.push("  $host, current version: nix printed no error")
+                continue
+            },
+        }
+        let base_cov = if !base_host_set.contains(host) {
+            empty_host_coverage()
+        } else if cached_base.lookup(host) is .Some(raw) {
+            parse_host_coverage(host, raw) catch {
+                kintsugi.common.Trouble { .. } => {
+                    unread.push("  $host, base version: nix printed no error")
+                    continue
+                },
+            }
+        } else {
+            match base_map.lookup(host) {
+                .Some(.Evaluated { json }) => {
+                    if json.is_empty() {
+                        unread.push("  $host, base version: nix printed no error")
+                        continue
+                    }
+                    parse_host_coverage(host, json) catch {
+                        kintsugi.common.Trouble { .. } => {
+                            unread.push("  $host, base version: nix printed no error")
+                            continue
+                        },
+                    }
+                },
+                .Some(.Failed { stderr }) => {
+                    unread.push("  $host, base version: ${extract_nix_reason(stderr)}")
+                    continue
+                },
+                .None => {
+                    unread.push("  $host, base version: nix printed no error")
+                    continue
+                },
+            }
+        }
+        let diff = diff_host_coverage(host, base_cov, current_cov)
+        for line in diff.fresh_uncovered {
+            fresh.push(line.clone())
+        }
+        for line in diff.newly_missing {
+            missing.push(line.clone())
+        }
+    }
+    let sections = changed_report_sections(move unread, move fresh, move missing)
+    ok_stdout(format_sections(sections.view_of()))
+}
+
+pub fn run_needs(root: str, top: str) -> CommandResult needs { NixEval, std.sys.Fs } {
+    if !has_flake_nix(root) {
+        return ok_stdout("No NixOS hosts, so no needs to show.\n")
+    }
+    let hosts = match NixEval.flake_hosts(root) {
+        .EvalFailed => return ok_stdout("The flake does not evaluate, so no needs to show. nix eval .#nixosConfigurations shows why.\n"),
+        .Hosts { hosts } => hosts,
+    }
+    if hosts.is_empty() {
+        return ok_stdout("No NixOS hosts, so no needs to show.\n")
+    }
+    let error_sections: Vec<Section> = []
+    let all_needs: Vec<HostNeed> = []
+    for host in hosts {
+        match NixEval.host_components(root, host) {
+            .Failed { stderr } => {
+                error_sections.push(Section {
+                    heading: "The components and needs of $host could not be read, though it may still build: ${extract_nix_reason(stderr)}",
+                    lines: [],
+                })
+            },
+            .Evaluated { json } => {
+                let parsed = parse_host_coverage(host, json) catch {
+                    kintsugi.common.Trouble { .. } => empty_host_coverage(),
+                }
+                for need in parsed.needs {
+                    all_needs.push(need.clone())
+                }
+            },
+        }
+    }
+    let out = format_sections(error_sections.view_of())
+    let tree_lines = render_needs_tree(all_needs.view_of(), top)
+    for line in tree_lines {
+        out.push(line)
+        out.push("\n")
+    }
+    ok_stdout(out)
+}
+
+priv fn unreadable_workarounds(mode: WorkaroundsMode, message: str) -> CommandResult {
+    if mode == .TestedJson {
+        CommandResult { stdout: "", stderr: "$message\n", exit_code: 1 }
+    } else {
+        ok_stdout("$message\n")
+    }
+}
+
+pub fn run_workarounds(
+    root: str,
+    mode: WorkaroundsMode,
+) -> CommandResult needs { NixEval, ProbeRunner, Today, std.sys.Fs } {
+    if !has_flake_nix(root) {
+        return unreadable_workarounds(mode, "No NixOS hosts, so no workarounds to show.")
+    }
+    let hosts = match NixEval.flake_hosts(root) {
+        .EvalFailed => return unreadable_workarounds(mode, "The flake does not evaluate, so its workarounds are unknown. nix eval .#nixosConfigurations shows why."),
+        .Hosts { hosts } => hosts,
+    }
+    if hosts.is_empty() {
+        return unreadable_workarounds(mode, "No NixOS hosts, so no workarounds to show.")
+    }
+    let all_entries: Vec<WorkaroundEntry> = []
+    let host_errors: Vec<str> = []
+    let any_host_read = false
+    for host in hosts {
+        match NixEval.host_workarounds(root, host) {
+            .Failed { stderr } => {
+                let text = "The workarounds of $host could not be read, though it may still build: ${extract_nix_reason(stderr)}"
+                if mode == .TestedJson {
+                    return CommandResult { stdout: "", stderr: "$text\n", exit_code: 1 }
+                }
+                host_errors.push(text)
+            },
+            .Evaluated { json } => {
+                let parsed = parse_host_workarounds(host, json) catch {
+                    kintsugi.common.Trouble { .. } => {
+                        let text = "The workarounds of $host could not be read, though it may still build: nix printed no error"
+                        if mode == .TestedJson {
+                            return CommandResult { stdout: "", stderr: "$text\n", exit_code: 1 }
+                        }
+                        host_errors.push(text)
+                        continue
+                    },
+                }
+                any_host_read = true
+                for entry in parsed {
+                    all_entries.push(entry.clone())
+                }
+            },
+        }
+    }
+    let fixed: Vec<FixedProbe> = []
+    let unclear: Vec<UnclearProbe> = []
+    if mode != .List {
+        let targets = unique_probes(all_entries.view_of())
+        for target in targets {
+            match ProbeRunner.run_probe(root, target.host, target.attr, target.program) {
+                .StillBreaks => {},
+                .Fixed => {
+                    fixed.push(FixedProbe {
+                        name: target.name.clone(),
+                        host: target.host.clone(),
+                        attr: target.attr.clone(),
+                        program: target.program.clone(),
+                    })
+                },
+                .BuildFailed { stderr } => {
+                    unclear.push(UnclearProbe {
+                        name: target.name.clone(),
+                        scope: target.scope.clone(),
+                        text: "${target.name}: its test does not build: ${extract_nix_reason(stderr)}",
+                    })
+                },
+                .FailedWithStatus { code } => {
+                    unclear.push(UnclearProbe {
+                        name: target.name.clone(),
+                        scope: target.scope.clone(),
+                        text: "${target.name}: its test failed with status $code before it could tell",
+                    })
+                },
+            }
+        }
+    }
+    let rendered = format_workarounds(WorkaroundsReportInput {
+        entries: all_entries,
+        today: Today.ymd(),
+        fixed,
+        unclear,
+        mode,
+        any_host_read,
+        host_errors,
+    })
+    ok_stdout(rendered)
+}

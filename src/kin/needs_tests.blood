@@ -1,0 +1,222 @@
+namespace kintsugi.kin.tests
+
+priv fn fixture_needs() -> Vec<kintsugi.kin.HostNeed> {
+    [
+        kintsugi.kin.HostNeed {
+            host: "server",
+            name: "site",
+            experience: "Visitors read the site.",
+            part_of: .None,
+            components: [],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "server",
+            name: "search",
+            experience: "Visitors find a page by searching.",
+            part_of: .Some("site"),
+            components: ["services.example-search"],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "server",
+            name: "backups",
+            experience: "Last night's data comes back after a disk dies.",
+            part_of: .None,
+            components: ["services.example-backup"],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "laptop",
+            name: "search",
+            experience: "Visitors find a page by searching.",
+            part_of: .Some("site"),
+            components: ["services.example-search"],
+            watched: false,
+        },
+    ]
+}
+
+test "needs tree matches fixture exactly for full tree and subtree" {
+    let entries = fixture_needs()
+    let expected_full = """
+backups: Last night's data comes back after a disk dies.
+  - server: services.example-backup
+site: Visitors read the site.
+  search: Visitors find a page by searching.
+    - server: services.example-search
+    - laptop: services.example-search
+"""
+    assert std.text.join(kintsugi.kin.render_needs_tree(entries, ""), "\n") == expected_full
+
+    let expected_site = """
+site: Visitors read the site.
+  search: Visitors find a page by searching.
+    - server: services.example-search
+    - laptop: services.example-search
+"""
+    assert std.text.join(kintsugi.kin.render_needs_tree(entries.view_of(), "site"), "\n") == expected_site
+}
+
+test "needs tree reports unknown need name" {
+    let entries = fixture_needs()
+    assert kintsugi.kin.render_needs_tree(entries.view_of(), "missing") == [
+        "No need is named missing. kin needs lists them all.",
+    ]
+    assert kintsugi.kin.render_needs_tree([], "missing") == [
+        "No need is named missing. kin needs lists them all.",
+    ]
+    assert kintsugi.kin.render_needs_tree([], "").is_empty()
+}
+
+test "needs tree merges differing experiences and differing partOf" {
+    let entries = [
+        kintsugi.kin.HostNeed {
+            host: "h1",
+            name: "mail",
+            experience: "Send mail.",
+            part_of: .Some("comms"),
+            components: ["services.postfix"],
+            watched: true,
+        },
+        kintsugi.kin.HostNeed {
+            host: "h2",
+            name: "mail",
+            experience: "Receive mail.",
+            part_of: .Some("office"),
+            components: ["services.dovecot"],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "h1",
+            name: "dns",
+            experience: "Resolve names.",
+            part_of: .Some("net"),
+            components: [],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "h2",
+            name: "dns",
+            experience: "Resolve names.",
+            part_of: .None,
+            components: [],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "h1",
+            name: "net",
+            experience: "Network works.",
+            part_of: .None,
+            components: [],
+            watched: false,
+        },
+    ]
+    let expected = """
+mail: Receive mail. / Send mail. [partOf differs: comms, office]
+  - h1: services.postfix
+  - h2: services.dovecot
+net: Network works.
+  dns: Resolve names.
+"""
+    assert std.text.join(kintsugi.kin.render_needs_tree(entries, ""), "\n") == expected
+}
+
+test "needs tree handles cycles and orphan parents" {
+    let entries = [
+        kintsugi.kin.HostNeed {
+            host: "h1",
+            name: "orphan",
+            experience: "Parent does not exist.",
+            part_of: .Some("ghost"),
+            components: [],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "h1",
+            name: "a",
+            experience: "A exp.",
+            part_of: .Some("b"),
+            components: [],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "h1",
+            name: "b",
+            experience: "B exp.",
+            part_of: .Some("a"),
+            components: [],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "h1",
+            name: "leaf",
+            experience: "Leaf under a.",
+            part_of: .Some("a"),
+            components: ["services.leaf"],
+            watched: false,
+        },
+        kintsugi.kin.HostNeed {
+            host: "h1",
+            name: "solo",
+            experience: "Self loop.",
+            part_of: .Some("solo"),
+            components: [],
+            watched: false,
+        },
+    ]
+    let expected = """
+orphan: Parent does not exist.
+a: A exp.
+  b: B exp.
+    a: (cycle)
+  leaf: Leaf under a.
+    - h1: services.leaf
+solo: Self loop.
+  solo: (cycle)
+"""
+    assert std.text.join(kintsugi.kin.render_needs_tree(entries, ""), "\n") == expected
+}
+
+test "cli argument parsing accepts valid invocations and refuses invalid ones" {
+    assert kintsugi.kin.parse_args([]) is .None
+    assert kintsugi.kin.parse_args(["-h"]) is .Some(.Help)
+    assert kintsugi.kin.parse_args(["--help"]) is .Some(.Help)
+    assert kintsugi.kin.parse_args(["help"]) is .Some(.Help)
+    assert kintsugi.kin.parse_args(["coverage"]) is .Some(.Coverage)
+    assert kintsugi.kin.parse_args(["coverage", "--changed"]) is .Some(.CoverageChanged)
+    assert kintsugi.kin.parse_args(["coverage", "--help"]) is .Some(.Help)
+    assert kintsugi.kin.parse_args(["coverage", "--other"]) is .None
+    assert kintsugi.kin.parse_args(["coverage", "--changed", "extra"]) is .None
+    assert kintsugi.kin.parse_args(["needs"]) is .Some(.Needs { top: "" })
+    assert kintsugi.kin.parse_args(["needs", "site"]) is .Some(.Needs { top: "site" })
+    assert kintsugi.kin.parse_args(["needs", "-h"]) is .Some(.Help)
+    assert kintsugi.kin.parse_args(["needs", "--unknown"]) is .None
+    assert kintsugi.kin.parse_args(["needs", "a", "b"]) is .None
+    assert kintsugi.kin.parse_args(["workarounds"]) is .Some(.Workarounds { mode: .List })
+    assert kintsugi.kin.parse_args(["workarounds", "--test"]) is .Some(.Workarounds { mode: .Tested })
+    assert kintsugi.kin.parse_args(["workarounds", "--test", "--json"]) is .Some(.Workarounds { mode: .TestedJson })
+    assert kintsugi.kin.parse_args(["workarounds", "--json"]) is .None
+    assert kintsugi.kin.parse_args(["workarounds", "--help"]) is .Some(.Help)
+    assert kintsugi.kin.parse_args(["unknown"]) is .None
+}
+
+test "extract_nix_reason parses error line, option name, truncation, and fallback" {
+    assert kintsugi.kin.extract_nix_reason("") == "nix printed no error"
+    assert kintsugi.kin.extract_nix_reason("fooerror: not a match\nerror: \n") == "nix printed no error"
+    let stderr = """
+       … while evaluating the option `services.nginx.enable':
+       … while evaluating definitions from `hosts/demo.nix':
+       error: first error
+       error: cannot coerce a set to a string
+"""
+    assert kintsugi.kin.extract_nix_reason(stderr) == "error: cannot coerce a set to a string (reading services.nginx.enable)"
+
+    let long_tail = ""
+    for _ in 0..320u64 {
+        long_tail.push("x")
+    }
+    let truncated = kintsugi.kin.extract_nix_reason("  error: $long_tail")
+    assert truncated.len() == 300
+    assert truncated.starts_with("error: xxx")
+}

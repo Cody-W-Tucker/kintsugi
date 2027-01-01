@@ -1,0 +1,319 @@
+namespace kintsugi.kin.tests
+
+priv struct ScriptedCoverageState {
+    hosts_by_ref: Map<str, kintsugi.kin.HostListOutcome>
+    components_by_key: Map<str, kintsugi.kin.RawEvalOutcome>
+    upstream_base: Option<str>
+    has_nix_changes: bool
+    commit_exists: bool
+    base_has_flake: bool
+}
+
+priv fn new_eval_log() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> {
+    std.sync.Shared.new_mutex<Vec<str>>([])
+}
+
+priv fn record_eval(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>, entry: str) {
+    std.sync.Shared.with_mutex<Vec<str>, ()>(log, |mut calls: Vec<str>| {
+        calls.push(entry.clone())
+    })
+}
+
+priv fn read_eval_log(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(log, |mut calls: Vec<str>| -> Vec<str> {
+        calls.clone()
+    })
+}
+
+service EvalLog {
+    fn eval_calls() -> Vec<str>;
+}
+
+layer EvalLog.Scripted(move state: ScriptedCoverageState):
+    kintsugi.kin.NixEval,
+    kintsugi.kin.Git,
+    EvalLog {
+    let log: std.sync.Shared<std.sync.Mutex<Vec<str>>> = new_eval_log()
+    fn flake_hosts(flake_ref: str) -> kintsugi.kin.HostListOutcome {
+        record_eval(log, "hosts:$flake_ref")
+        state.hosts_by_ref.lookup(flake_ref) ?? .EvalFailed
+    }
+    fn host_components(flake_ref: str, host: str) -> kintsugi.kin.RawEvalOutcome {
+        record_eval(log, "comp:$flake_ref:$host")
+        state.components_by_key.lookup("$flake_ref|$host") ?? .Failed { stderr: "error: missing $host" }
+    }
+    fn host_workarounds(_flake_ref: str, _host: str) -> kintsugi.kin.RawEvalOutcome {
+        .Failed { stderr: "" }
+    }
+    fn upstream_base(_root: str) -> Option<str> {
+        state.upstream_base.clone()
+    }
+    fn has_nix_changes(_root: str, _base: str) -> bool {
+        state.has_nix_changes
+    }
+    fn commit_exists(_root: str, _rev: str) -> bool {
+        state.commit_exists
+    }
+    fn file_exists_at_rev(_root: str, _rev: str, _path: str) -> bool {
+        state.base_has_flake
+    }
+    fn eval_calls() -> Vec<str> {
+        read_eval_log(log)
+    }
+}
+
+priv fn sample_host_json() -> str {
+    """
+{"components":3,"names":["services.openssh","services.nginx","services.timesyncd"],"needs":[{"name":"ssh","experience":"Admin connects.","partOf":null,"watched":true,"components":["services.openssh"]},{"name":"web","experience":"Site loads.","partOf":"ssh","watched":false,"components":["services.nginx"]}],"uncovered":[{"component":"services.timesyncd","at":["hosts/demo.nix"]}],"missing":[{"need":"ssh","component":"services.gone"}]}
+"""
+}
+
+test "run_coverage formats uncovered, missing, unwatched, and per-host errors" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+
+        let missing_flake_state = ScriptedCoverageState {
+            hosts_by_ref: Map.new(),
+            components_by_key: Map.new(),
+            upstream_base: .None,
+            has_nix_changes: false,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let no_flake = provide { EvalLog.Scripted(move missing_flake_state) } {
+            kintsugi.kin.run_coverage("/repo")
+        }
+        assert no_flake.exit_code == 0
+        assert no_flake.stdout == "No NixOS hosts, so no components to show.\n"
+
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let hosts: Map<str, kintsugi.kin.HostListOutcome> = Map.new()
+        hosts.insert("/repo", .Hosts { hosts: ["demo", "broken"] })
+        let comps: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        comps.insert("/repo|demo", .Evaluated { json: sample_host_json() })
+        comps.insert("/repo|broken", .Failed { stderr: "while evaluating the option `services.foo.enable':\nerror: boom" })
+
+        let state = ScriptedCoverageState {
+            hosts_by_ref: hosts,
+            components_by_key: comps,
+            upstream_base: .None,
+            has_nix_changes: false,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let res = provide { EvalLog.Scripted(move state) } {
+            kintsugi.kin.run_coverage("/repo")
+        }
+        let expected = """
+demo: 3 components, 1 uncovered, which no need explains:
+  services.timesyncd (hosts/demo.nix)
+
+demo: needs with a missing component. Name what serves each one now, or delete the need:
+  `ssh` names services.gone
+
+demo: 2 needs, 1 unwatched, with no objective or alert of their own:
+  web: Site loads.
+
+The components and needs of broken could not be read, though it may still build: error: boom (reading services.foo.enable)
+
+"""
+        assert res.exit_code == 0
+        assert res.stdout == expected
+    }
+}
+
+test "run_coverage_changed skips when no nix changes exist" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+
+        let state = ScriptedCoverageState {
+            hosts_by_ref: Map.new(),
+            components_by_key: Map.new(),
+            upstream_base: .Some("abc123"),
+            has_nix_changes: false,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let (res, calls) = provide { EvalLog.Scripted(move state) } {
+            let out = kintsugi.kin.run_coverage_changed("/repo", "/cache")?
+            (out, EvalLog.eval_calls())
+        }
+        assert res.exit_code == 0
+        assert res.stdout.is_empty()
+        assert calls.is_empty()
+    }
+}
+
+test "run_coverage_changed reports added uncovered, newly missing, unreadable hosts, and caches base" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let baseref = "git+file:///repo?rev=base111"
+
+        let base_h1 = """
+{"components":2,"names":["services.old","services.kept"],"needs":[],"uncovered":[{"component":"services.old","at":["a.nix"]}],"missing":[{"need":"n1","component":"services.preexisting"}]}
+"""
+        let curr_h1 = """
+{"components":3,"names":["services.old","services.kept","services.added"],"needs":[{"name":"unwatched","experience":"Not listed in changed.","partOf":null,"watched":false,"components":[]}],"uncovered":[{"component":"services.old","at":["a.nix"]},{"component":"services.added","at":["b.nix","c.nix"]}],"missing":[{"need":"n1","component":"services.preexisting"},{"need":"n2","component":"services.nowgone"}]}
+"""
+        let curr_new = """
+{"components":1,"names":["services.fresh"],"needs":[],"uncovered":[{"component":"services.fresh","at":["new.nix"]}],"missing":[]}
+"""
+
+        let hosts: Map<str, kintsugi.kin.HostListOutcome> = Map.new()
+        hosts.insert("/repo", .Hosts { hosts: ["h1", "h-new", "h-bad-curr", "h-bad-base"] })
+        hosts.insert(baseref.clone(), .Hosts { hosts: ["h1", "h-bad-curr", "h-bad-base"] })
+
+        let comps: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        comps.insert("/repo|h1", .Evaluated { json: curr_h1 })
+        comps.insert("$baseref|h1", .Evaluated { json: base_h1 })
+        comps.insert("/repo|h-new", .Evaluated { json: curr_new.clone() })
+        comps.insert("/repo|h-bad-curr", .Failed { stderr: "error: current eval broke" })
+        comps.insert("$baseref|h-bad-curr", .Evaluated { json: curr_new.clone() })
+        comps.insert("/repo|h-bad-base", .Evaluated { json: curr_new })
+        comps.insert("$baseref|h-bad-base", .Failed { stderr: "error: base eval broke" })
+
+        let state1 = ScriptedCoverageState {
+            hosts_by_ref: hosts.clone(),
+            components_by_key: comps.clone(),
+            upstream_base: .Some("base111"),
+            has_nix_changes: true,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let res1 = provide { EvalLog.Scripted(move state1) } {
+            kintsugi.kin.run_coverage_changed("/repo", "/cache")?
+        }
+        let expected = """
+Could not compare these hosts with the base, so their components are not listed. Reading a host's components and needs failed, though the host may still build:
+  h-bad-curr, current version: error: current eval broke
+  h-bad-base, base version: error: base eval broke
+
+Uncovered components this change adds, which no need explains. Nothing in the project uses them, so their reason lives outside the code. Where someone relies on one and the reason is not obvious, declare the need in kintsugi.needs beside the code that serves it; otherwise leave it:
+  h1: services.added (b.nix, c.nix)
+  h-new: services.fresh (new.nix)
+
+Needs this change leaves with a missing component, which the host does not have. Name what serves each one now in its servedBy, or delete the need if nobody relies on it anymore:
+  h1: `n2` named services.nowgone
+
+"""
+        assert res1.exit_code == 0
+        assert res1.stdout == expected
+
+        let state2 = ScriptedCoverageState {
+            hosts_by_ref: hosts,
+            components_by_key: comps,
+            upstream_base: .Some("base111"),
+            has_nix_changes: true,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let (res2, calls2) = provide { EvalLog.Scripted(move state2) } {
+            let out = kintsugi.kin.run_coverage_changed("/repo", "/cache")?
+            (out, EvalLog.eval_calls())
+        }
+        assert res2.stdout == expected
+        assert !calls2.contains("hosts:$baseref")
+        assert !calls2.contains("comp:$baseref:h1")
+        assert calls2.contains("comp:/repo:h1")
+    }
+}
+
+test "run_coverage_changed handles failing base flake and base without flake.nix" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let hosts: Map<str, kintsugi.kin.HostListOutcome> = Map.new()
+        hosts.insert("/repo", .Hosts { hosts: ["h1", "h2"] })
+        let comps: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        comps.insert("/repo|h1", .Evaluated { json: sample_host_json() })
+        comps.insert("/repo|h2", .Evaluated { json: sample_host_json() })
+
+        let bad_base = ScriptedCoverageState {
+            hosts_by_ref: hosts.clone(),
+            components_by_key: comps.clone(),
+            upstream_base: .Some("deadbeef"),
+            has_nix_changes: true,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let bad_res = provide { EvalLog.Scripted(move bad_base) } {
+            kintsugi.kin.run_coverage_changed("/repo", "/cache-bad")?
+        }
+        assert bad_res.stdout == "Could not compare h1, h2 with the base, so nothing is listed: the base flake does not evaluate. nix eval \"git+file:///repo?rev=deadbeef#nixosConfigurations\" shows why.\n"
+
+        let no_base_flake = ScriptedCoverageState {
+            hosts_by_ref: hosts,
+            components_by_key: comps,
+            upstream_base: .Some("firstcommit"),
+            has_nix_changes: true,
+            commit_exists: true,
+            base_has_flake: false,
+        }
+        let first_res = provide { EvalLog.Scripted(move no_base_flake) } {
+            kintsugi.kin.run_coverage_changed("/repo", "/cache-first")?
+        }
+        assert first_res.stdout.contains("  h1: services.timesyncd (hosts/demo.nix)\n")
+        assert first_res.stdout.contains("  h2: services.timesyncd (hosts/demo.nix)\n")
+    }
+}
+
+test "run_needs prints per-host errors alongside needs tree" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let hosts: Map<str, kintsugi.kin.HostListOutcome> = Map.new()
+        hosts.insert("/repo", .Hosts { hosts: ["bad", "demo"] })
+        let comps: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        comps.insert("/repo|bad", .Failed { stderr: "error: bad host" })
+        comps.insert("/repo|demo", .Evaluated { json: sample_host_json() })
+        let state = ScriptedCoverageState {
+            hosts_by_ref: hosts,
+            components_by_key: comps,
+            upstream_base: .None,
+            has_nix_changes: false,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let res = provide { EvalLog.Scripted(move state) } {
+            kintsugi.kin.run_needs("/repo", "")
+        }
+        let expected = """
+The components and needs of bad could not be read, though it may still build: error: bad host
+ssh: Admin connects.
+  - demo: services.openssh
+  web: Site loads.
+    - demo: services.nginx
+
+"""
+        assert res.exit_code == 0
+        assert res.stdout == expected
+    }
+}
+
+test "coverage_cache_dir uses XDG_STATE_HOME or HOME and hashes root" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/alice")
+        let from_home = kintsugi.kin.live.coverage_cache_dir("/repo/demo", "/nix/store/0123456789abcdef-coverage.nix")?
+        let expected_hash = kintsugi.kin.sha256_hex_16("/repo/demo")
+        assert from_home == "/home/alice/.local/state/kintsugi/coverage/0123456789ab-$expected_hash"
+
+        std.sys.Env.Test.set("XDG_STATE_HOME", "/var/state")
+        let from_xdg = kintsugi.kin.live.coverage_cache_dir("/repo/demo", "/nix/store/0123456789abcdef-coverage.nix")?
+        assert from_xdg == "/var/state/kintsugi/coverage/0123456789ab-$expected_hash"
+    }
+}
+
+test "run_cli prints help to stdout with exit 0 and refuses bad args with exit 2" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.tasks.Tasks.Deterministic } {
+        let help_code = kintsugi.kin.run_cli(["--help"])
+        assert help_code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.starts_with("Usage: kin coverage [--changed]\n")
+        assert out.ends_with("The others are reports: they always exit 0.\n")
+
+        let bad_code = kintsugi.kin.run_cli(["workarounds", "--json"])
+        assert bad_code == 2
+    }
+}
