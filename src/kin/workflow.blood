@@ -101,10 +101,14 @@ pub fn run_coverage(root: str) -> CommandResult needs { NixEval, std.sys.Fs } {
 
 priv fn load_base_hosts(
     ctx: BaseCompareContext,
-) -> BaseHostsOutcome needs { NixEval, Git, std.sys.Fs } fails { kintsugi.common.Trouble } {
+) -> BaseHostsOutcome needs { NixEval, Git, std.sys.Fs, std.sys.Stdio } {
     let cache_path = "${ctx.cache_dir}/${ctx.base}-hosts.list"
-    let exists = std.sys.Fs.exists(cache_path) catch {
-        std.sys.IoError { .. } => false,
+    let exists = if ctx.cache_dir.is_empty() {
+        false
+    } else {
+        std.sys.Fs.exists(cache_path) catch {
+            std.sys.IoError { .. } => false,
+        }
     }
     if exists {
         let content = std.sys.Fs.read_text(cache_path) catch {
@@ -122,9 +126,11 @@ priv fn load_base_hosts(
     match NixEval.flake_hosts(ctx.baseref) {
         .EvalFailed => .EvalFailed,
         .Hosts { hosts } => {
-            let joined = std.text.join(hosts, "\n")
-            std.sys.Fs.write_atomic(cache_path, std.bytes.of_str(joined)) catch {
-                std.sys.IoError { .. } => fail kintsugi.common.trouble("could not write $cache_path"),
+            if !ctx.cache_dir.is_empty() {
+                let joined = std.text.join(hosts, "\n")
+                std.sys.Fs.write_atomic(cache_path, std.bytes.of_str(joined)) catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("kin: could not write coverage cache $cache_path"),
+                }
             }
             .Ready { hosts }
         },
@@ -133,8 +139,8 @@ priv fn load_base_hosts(
 
 pub fn run_coverage_changed(
     root: str,
-    cache_dir: str,
-) -> CommandResult needs { NixEval, Git, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { kintsugi.common.Trouble } {
+    cache_dir: Option<str>,
+) -> CommandResult needs { NixEval, Git, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if !has_flake_nix(root) {
         return ok_stdout("")
     }
@@ -152,16 +158,22 @@ pub fn run_coverage_changed(
         return ok_stdout("")
     }
     let baseref = "git+file://$root?rev=$base"
-    std.sys.Fs.make_dir_all(cache_dir) catch {
-        std.sys.IoError { .. } => fail kintsugi.common.trouble("could not create cache directory $cache_dir"),
+    let cache_dir_str = match cache_dir {
+        .Some(dir) => dir,
+        .None => "",
+    }
+    if !cache_dir_str.is_empty() {
+        std.sys.Fs.make_dir_all(cache_dir_str.clone()) catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("kin: could not create coverage cache directory $cache_dir_str"),
+        }
     }
     let base_ctx = BaseCompareContext {
         root: root.clone(),
         base: base.clone(),
         baseref: baseref.clone(),
-        cache_dir: cache_dir.clone(),
+        cache_dir: cache_dir_str.clone(),
     }
-    let base_hosts = match load_base_hosts(base_ctx)? {
+    let base_hosts = match load_base_hosts(base_ctx) {
         .EvalFailed => return ok_stdout("Could not compare ${std.text.join(hosts, ", ")} with the base, so nothing is listed: the base flake does not evaluate. nix eval \"$baseref#nixosConfigurations\" shows why.\n"),
         .Ready { hosts: bh } => bh,
     }
@@ -175,11 +187,15 @@ pub fn run_coverage_changed(
         let key = sha256_hex_16(host)
         jobs.push(EvalJob { host: host.clone(), is_base: false, cache_path: "" })
         if base_host_set.contains(host) {
-            let base_cache = "$cache_dir/$base-$key.json"
-            if read_non_empty_file(base_cache) is .Some(raw) {
-                cached_base.insert(host.clone(), raw)
+            if cache_dir_str.is_empty() {
+                jobs.push(EvalJob { host: host.clone(), is_base: true, cache_path: "" })
             } else {
-                jobs.push(EvalJob { host: host.clone(), is_base: true, cache_path: base_cache })
+                let base_cache = "$cache_dir_str/$base-$key.json"
+                if read_non_empty_file(base_cache) is .Some(raw) {
+                    cached_base.insert(host.clone(), raw)
+                } else {
+                    jobs.push(EvalJob { host: host.clone(), is_base: true, cache_path: base_cache })
+                }
             }
         }
     }
@@ -190,7 +206,7 @@ pub fn run_coverage_changed(
             let job = jobs[idx]
             let target_ref = if job.is_base { baseref } else { root }
             let outcome = NixEval.host_components(target_ref, job.host)
-            if job.is_base {
+            if job.is_base && !job.cache_path.is_empty() {
                 if outcome is .Evaluated { json } {
                     std.sys.Fs.write_atomic(job.cache_path, std.bytes.of_str(json)) catch {
                         std.sys.IoError { .. } => std.sys.Stdio.eprintln("kin: could not write coverage cache ${job.cache_path}"),
@@ -348,7 +364,6 @@ pub fn run_workarounds(
     }
     let all_entries: Vec<WorkaroundEntry> = []
     let host_errors: Vec<str> = []
-    let any_host_read = false
     for host in hosts {
         match NixEval.host_workarounds(root, host) {
             .Failed { stderr } => {
@@ -369,7 +384,6 @@ pub fn run_workarounds(
                         continue
                     },
                 }
-                any_host_read = true
                 for entry in parsed {
                     all_entries.push(entry.clone())
                 }
@@ -414,7 +428,6 @@ pub fn run_workarounds(
         fixed,
         unclear,
         mode,
-        any_host_read,
         host_errors,
     })
     ok_stdout(rendered)

@@ -136,7 +136,7 @@ test "run_coverage_changed skips when no nix changes exist" {
             base_has_flake: true,
         }
         let (res, calls) = provide { EvalLog.Scripted(move state) } {
-            let out = kintsugi.kin.run_coverage_changed("/repo", "/cache")?
+            let out = kintsugi.kin.run_coverage_changed("/repo", .Some("/cache"))
             (out, EvalLog.eval_calls())
         }
         assert res.exit_code == 0
@@ -183,7 +183,7 @@ test "run_coverage_changed reports added uncovered, newly missing, unreadable ho
             base_has_flake: true,
         }
         let res1 = provide { EvalLog.Scripted(move state1) } {
-            kintsugi.kin.run_coverage_changed("/repo", "/cache")?
+            kintsugi.kin.run_coverage_changed("/repo", .Some("/cache"))
         }
         let expected = """
 Could not compare these hosts with the base, so their components are not listed. Reading a host's components and needs failed, though the host may still build:
@@ -210,7 +210,7 @@ Needs this change leaves with a missing component, which the host does not have.
             base_has_flake: true,
         }
         let (res2, calls2) = provide { EvalLog.Scripted(move state2) } {
-            let out = kintsugi.kin.run_coverage_changed("/repo", "/cache")?
+            let out = kintsugi.kin.run_coverage_changed("/repo", .Some("/cache"))
             (out, EvalLog.eval_calls())
         }
         assert res2.stdout == expected
@@ -239,7 +239,7 @@ test "run_coverage_changed handles failing base flake and base without flake.nix
             base_has_flake: true,
         }
         let bad_res = provide { EvalLog.Scripted(move bad_base) } {
-            kintsugi.kin.run_coverage_changed("/repo", "/cache-bad")?
+            kintsugi.kin.run_coverage_changed("/repo", .Some("/cache-bad"))
         }
         assert bad_res.stdout == "Could not compare h1, h2 with the base, so nothing is listed: the base flake does not evaluate. nix eval \"git+file:///repo?rev=deadbeef#nixosConfigurations\" shows why.\n"
 
@@ -252,7 +252,7 @@ test "run_coverage_changed handles failing base flake and base without flake.nix
             base_has_flake: false,
         }
         let first_res = provide { EvalLog.Scripted(move no_base_flake) } {
-            kintsugi.kin.run_coverage_changed("/repo", "/cache-first")?
+            kintsugi.kin.run_coverage_changed("/repo", .Some("/cache-first"))
         }
         assert first_res.stdout.contains("  h1: services.timesyncd (hosts/demo.nix)\n")
         assert first_res.stdout.contains("  h2: services.timesyncd (hosts/demo.nix)\n")
@@ -296,12 +296,11 @@ test "coverage_cache_dir uses XDG_STATE_HOME or HOME and hashes root" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/alice")
         let from_home = kintsugi.kin.live.coverage_cache_dir("/repo/demo", "/nix/store/0123456789abcdef-coverage.nix")?
-        let expected_hash = kintsugi.kin.sha256_hex_16("/repo/demo")
-        assert from_home == "/home/alice/.local/state/kintsugi/coverage/0123456789ab-$expected_hash"
+        assert from_home == "/home/alice/.local/state/kintsugi/coverage/0123456789ab-5ca581e3e4a9378e"
 
         std.sys.Env.Test.set("XDG_STATE_HOME", "/var/state")
         let from_xdg = kintsugi.kin.live.coverage_cache_dir("/repo/demo", "/nix/store/0123456789abcdef-coverage.nix")?
-        assert from_xdg == "/var/state/kintsugi/coverage/0123456789ab-$expected_hash"
+        assert from_xdg == "/var/state/kintsugi/coverage/0123456789ab-5ca581e3e4a9378e"
     }
 }
 

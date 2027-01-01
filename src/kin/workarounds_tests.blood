@@ -61,7 +61,6 @@ test "workarounds --json matches all six fixture cases from checks/workarounds.n
         fixed: fixture_fixed(),
         unclear: fixture_unclear(),
         mode: .TestedJson,
-        any_host_read: true,
         host_errors: [],
     })
     let doc = std.json.Doc.parse(rendered)?
@@ -115,7 +114,6 @@ test "workarounds human-readable mode shows kept note, probes, and unclear secti
         fixed: fixture_fixed(),
         unclear: fixture_unclear(),
         mode: .Tested,
-        any_host_read: true,
         host_errors: [],
     })
     assert rendered.starts_with("6 workarounds, soonest review first:\n")
@@ -140,7 +138,6 @@ test "workarounds review-date boundary and scope disambiguation" {
         fixed: [],
         unclear: [],
         mode: .List,
-        any_host_read: true,
         host_errors: [],
     })
     let expected = """
@@ -160,7 +157,6 @@ Act on these:
         fixed: [],
         unclear: [],
         mode: .List,
-        any_host_read: true,
         host_errors: [],
     })
     assert before_due.contains("None is past its review date or known to be unneeded.\n")

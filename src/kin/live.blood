@@ -102,6 +102,13 @@ pub fn coverage_cache_dir(root: str, coverage_nix_path: str) -> str needs { std.
     "$state_base/kintsugi/coverage/$prefix-$root_hash"
 }
 
+pub fn optional_coverage_cache_dir(root: str, coverage_nix_path: str) -> Option<str> needs { std.sys.Env } {
+    let dir = coverage_cache_dir(root, coverage_nix_path) catch {
+        kintsugi.common.Trouble { .. } => return .None,
+    }
+    .Some(dir)
+}
+
 pub layer LiveNixEval(move coverage_nix_path: str, move workarounds_nix_path: str): kintsugi.kin.NixEval needs {
     std.sys.Fs,
     std.sys.Process,
