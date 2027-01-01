@@ -1,0 +1,200 @@
+namespace kintsugi.probes
+
+pub struct ProbeConfig {
+    pub labels: str
+    pub target: str
+    pub interval_seconds: u64
+    pub on_change: Option<str>
+    pub tick_seconds: u64
+    pub timeout_seconds: u64
+}
+
+pub struct ProbeRecord {
+    pub last_run_seconds: Option<i64>
+    pub success: Option<u64>
+    pub reading: Option<str>
+    pub ran_for: Option<str>
+}
+
+pub enum ProbeOutput {
+    Succeeded { stdout: str }
+    Exited { status: u64 }
+}
+
+pub service ProbeHost {
+    fn read_record() -> Option<str> fails { kintsugi.common.Trouble };
+    fn write_record(content: str) fails { kintsugi.common.Trouble };
+    fn now_epoch_seconds() -> i64;
+    fn run_command(timeout_seconds: u64) -> ProbeOutput;
+    fn write_stdout(line: str) fails { kintsugi.common.Trouble };
+    fn write_stderr(line: str);
+}
+
+priv fn is_ascii_digit(byte: u8) -> bool {
+    byte >= '0' && byte <= '9'
+}
+
+pub fn is_valid_number(text: str) -> bool {
+    let n = text.len()
+    if n == 0 {
+        return false
+    }
+    let i: u64 = 0
+    if text.byte(i) == '-' {
+        i += 1
+    }
+    let int_start = i
+    while i < n && is_ascii_digit(text.byte(i)) {
+        i += 1
+    }
+    if i == int_start {
+        return false
+    }
+    if i < n && text.byte(i) == '.' {
+        i += 1
+        let frac_start = i
+        while i < n && is_ascii_digit(text.byte(i)) {
+            i += 1
+        }
+        if i == frac_start {
+            return false
+        }
+    }
+    if i < n && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        i += 1
+        if i < n && (text.byte(i) == '+' || text.byte(i) == '-') {
+            i += 1
+        }
+        let exp_start = i
+        while i < n && is_ascii_digit(text.byte(i)) {
+            i += 1
+        }
+        if i == exp_start {
+            return false
+        }
+    }
+    i == n
+}
+
+priv fn extract_metric_value(line: str, metric: str) -> Option<str> {
+    let prefix = "kintsugi_probe_$metric{"
+    if !line.starts_with(prefix) {
+        return .None
+    }
+    let rest = line[prefix.len()..line.len()]
+    let close = rest.find("}") catch {
+        NotFound {} => return .None,
+    }
+    if !rest[close..rest.len()].starts_with("} ") {
+        return .None
+    }
+    let value = rest[(close + 2)..rest.len()]
+    if value.is_empty() {
+        .None
+    } else {
+        .Some(value.clone())
+    }
+}
+
+pub fn parse_record(content: str) -> ProbeRecord {
+    let last_run_seconds: Option<i64> = .None
+    let success: Option<u64> = .None
+    let reading: Option<str> = .None
+    let ran_for: Option<str> = .None
+    let ran_for_prefix = "# ran for "
+    for line in content.lines() {
+        if line.starts_with(ran_for_prefix) {
+            ran_for = .Some(line[ran_for_prefix.len()..line.len()].clone())
+        } else if extract_metric_value(line, "last_run_seconds") is .Some(raw) {
+            let parsed: Option<i64> = try std.num.parse_i64(raw)
+            last_run_seconds = parsed
+        } else if extract_metric_value(line, "success") is .Some(raw) {
+            let parsed: Option<u64> = try std.num.parse_u64(raw)
+            success = parsed
+        } else if extract_metric_value(line, "reading") is .Some(raw) {
+            reading = .Some(raw)
+        }
+    }
+    ProbeRecord {
+        last_run_seconds,
+        success,
+        reading,
+        ran_for,
+    }
+}
+
+pub fn is_due(record: ProbeRecord, config: ProbeConfig, now_seconds: i64) -> bool {
+    let .Some(ran) = record.last_run_seconds else {
+        return true
+    }
+    if record.success != .Some(1) {
+        return true
+    }
+    if config.on_change is .Some(expected) && !expected.is_empty() {
+        return match record.ran_for {
+            .Some(actual) => actual != expected,
+            .None => true,
+        }
+    }
+    let threshold = config.interval_seconds.to_i64() - (config.tick_seconds / 2).to_i64()
+    now_seconds - ran >= threshold
+}
+
+pub fn format_record(config: ProbeConfig, reading: Option<str>, success: u64, now_seconds: i64) -> str {
+    let out = ""
+    if config.on_change is .Some(hash) && !hash.is_empty() {
+        out.push("# ran for $hash\n")
+    }
+    if reading is .Some(value) && !value.is_empty() {
+        out.push("kintsugi_probe_reading{${config.labels}} $value\n")
+    }
+    out.push("kintsugi_probe_success{${config.labels}} $success\n")
+    out.push("kintsugi_probe_last_run_seconds{${config.labels}} $now_seconds\n")
+    out
+}
+
+pub fn run_probe(config: ProbeConfig, if_due: bool) needs { ProbeHost } fails { kintsugi.common.Trouble } {
+    let existing = match ProbeHost.read_record()? {
+        .Some(text) => parse_record(text),
+        .None => ProbeRecord {
+            last_run_seconds: .None,
+            success: .None,
+            reading: .None,
+            ran_for: .None,
+        },
+    }
+    if if_due {
+        let now = ProbeHost.now_epoch_seconds()
+        if !is_due(existing, config, now) {
+            return ()
+        }
+    }
+    let success: u64 = 1
+    let reading: Option<str> = .None
+    match ProbeHost.run_command(config.timeout_seconds) {
+        .Exited { status } => {
+            ProbeHost.write_stderr("Could not tell: the check ended with status $status.")
+            success = 0
+        },
+        .Succeeded { stdout } => {
+            let trimmed = stdout.trim()
+            if trimmed.is_empty() {
+                ProbeHost.write_stdout("No activity to measure.")?
+            } else if is_valid_number(trimmed) {
+                ProbeHost.write_stdout("Reading: $trimmed. Target: ${config.target}.")?
+                reading = .Some(trimmed)
+            } else {
+                ProbeHost.write_stderr("Could not tell: the check must print one number, or nothing when there was no activity.")
+                success = 0
+            }
+        },
+    }
+    let recorded_reading = if success == 0 {
+        existing.reading.clone()
+    } else {
+        reading
+    }
+    let finished_at = ProbeHost.now_epoch_seconds()
+    let content = format_record(config, recorded_reading, success, finished_at)
+    ProbeHost.write_record(content)?
+}

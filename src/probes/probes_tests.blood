@@ -1,0 +1,578 @@
+namespace kintsugi.probes.tests
+
+const LABELS: str = "need=\"workarounds\",objective=\"none-to-act-on\""
+
+pub struct ProbeScript {
+    initial_record: Option<str> = .None
+    now_seconds: i64 = 1_000
+    output: kintsugi.probes.ProbeOutput = .Succeeded { stdout: "0\n" }
+}
+
+priv struct ProbeState {
+    script: ProbeScript
+    record: Option<str>
+    ran_count: u64 = 0
+    last_timeout: u64 = 0
+    stdout_lines: Vec<str> = []
+    stderr_lines: Vec<str> = []
+}
+
+service ProbeRecorder {
+    fn record() -> Option<str>;
+    fn ran_count() -> u64;
+    fn last_timeout() -> u64;
+    fn stdout_joined() -> str;
+    fn stderr_joined() -> str;
+}
+
+priv fn begin_probe(move script: ProbeScript) -> std.sync.Shared<std.sync.Mutex<ProbeState>> {
+    let record = script.initial_record.clone()
+    std.sync.Shared.new_mutex<ProbeState>(ProbeState { script: move script, record })
+}
+
+layer ProbeRecorder.Scripted(move script: ProbeScript): kintsugi.probes.ProbeHost, ProbeRecorder {
+    let state: std.sync.Shared<std.sync.Mutex<ProbeState>> = begin_probe(move script)
+    fn read_record() -> Option<str> {
+        std.sync.Shared.with_mutex<ProbeState, Option<str>>(state, |mut st: ProbeState| -> Option<str> {
+            st.record.clone()
+        })
+    }
+    fn write_record(content: str) {
+        std.sync.Shared.with_mutex<ProbeState, ()>(state, |mut st: ProbeState| {
+            st.record = .Some(content.clone())
+        })
+    }
+    fn now_epoch_seconds() -> i64 {
+        std.sync.Shared.with_mutex<ProbeState, i64>(state, |mut st: ProbeState| -> i64 {
+            st.script.now_seconds
+        })
+    }
+    fn run_command(timeout_seconds: u64) -> kintsugi.probes.ProbeOutput {
+        std.sync.Shared.with_mutex<ProbeState, kintsugi.probes.ProbeOutput>(state, |mut st: ProbeState| -> kintsugi.probes.ProbeOutput {
+            st.ran_count += 1
+            st.last_timeout = timeout_seconds
+            match st.script.output {
+                .Succeeded { stdout } => .Succeeded { stdout: stdout.clone() },
+                .Exited { status } => .Exited { status },
+            }
+        })
+    }
+    fn write_stdout(line: str) {
+        std.sync.Shared.with_mutex<ProbeState, ()>(state, |mut st: ProbeState| {
+            st.stdout_lines.push(line.clone())
+        })
+    }
+    fn write_stderr(line: str) {
+        std.sync.Shared.with_mutex<ProbeState, ()>(state, |mut st: ProbeState| {
+            st.stderr_lines.push(line.clone())
+        })
+    }
+    fn record() -> Option<str> {
+        std.sync.Shared.with_mutex<ProbeState, Option<str>>(state, |mut st: ProbeState| -> Option<str> {
+            st.record.clone()
+        })
+    }
+    fn ran_count() -> u64 {
+        std.sync.Shared.with_mutex<ProbeState, u64>(state, |mut st: ProbeState| -> u64 {
+            st.ran_count
+        })
+    }
+    fn last_timeout() -> u64 {
+        std.sync.Shared.with_mutex<ProbeState, u64>(state, |mut st: ProbeState| -> u64 {
+            st.last_timeout
+        })
+    }
+    fn stdout_joined() -> str {
+        std.sync.Shared.with_mutex<ProbeState, str>(state, |mut st: ProbeState| -> str {
+            std.text.join(st.stdout_lines, "\n")
+        })
+    }
+    fn stderr_joined() -> str {
+        std.sync.Shared.with_mutex<ProbeState, str>(state, |mut st: ProbeState| -> str {
+            std.text.join(st.stderr_lines, "\n")
+        })
+    }
+}
+
+priv struct ProbeRunSummary {
+    record: Option<str>
+    ran_count: u64
+    last_timeout: u64
+    stdout: str
+    stderr: str
+}
+
+priv fn default_on_change_config(on_change: Option<str>) -> kintsugi.probes.ProbeConfig {
+    kintsugi.probes.ProbeConfig {
+        labels: LABELS.clone(),
+        target: "at most 0",
+        interval_seconds: 3_600,
+        on_change: on_change.clone(),
+        tick_seconds: 3_600,
+        timeout_seconds: 7_200,
+    }
+}
+
+priv fn default_interval_config(interval_seconds: u64, tick_seconds: u64) -> kintsugi.probes.ProbeConfig {
+    kintsugi.probes.ProbeConfig {
+        labels: LABELS.clone(),
+        target: "at least 1",
+        interval_seconds,
+        on_change: .None,
+        tick_seconds,
+        timeout_seconds: 300,
+    }
+}
+
+priv fn execute_probe(config: kintsugi.probes.ProbeConfig, if_due: bool, move script: ProbeScript) -> ProbeRunSummary fails { kintsugi.common.Trouble } {
+    provide { ProbeRecorder.Scripted(move script) } {
+        kintsugi.probes.run_probe(config, if_due)?
+        ProbeRunSummary {
+            record: ProbeRecorder.record(),
+            ran_count: ProbeRecorder.ran_count(),
+            last_timeout: ProbeRecorder.last_timeout(),
+            stdout: ProbeRecorder.stdout_joined(),
+            stderr: ProbeRecorder.stderr_joined(),
+        }
+    }
+}
+
+pub struct WorkaroundsScript {
+    fetch_result: Option<str> = .Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    kin_result: Option<str> = .Some("[]")
+}
+
+priv struct WorkaroundsState {
+    script: WorkaroundsScript
+    fetched_for: Option<str> = .None
+    kin_called: bool = false
+    kin_revision: Option<str> = .None
+    kin_command: Option<str> = .None
+    stdout_lines: Vec<str> = []
+    stderr_lines: Vec<str> = []
+}
+
+service WorkaroundsRecorder {
+    fn fetched_for() -> Option<str>;
+    fn kin_called() -> bool;
+    fn kin_revision() -> Option<str>;
+    fn kin_command() -> Option<str>;
+    fn stdout_joined() -> str;
+    fn stderr_joined() -> str;
+}
+
+priv fn begin_workarounds(move script: WorkaroundsScript) -> std.sync.Shared<std.sync.Mutex<WorkaroundsState>> {
+    std.sync.Shared.new_mutex<WorkaroundsState>(WorkaroundsState { script: move script })
+}
+
+layer WorkaroundsRecorder.Scripted(move script: WorkaroundsScript): kintsugi.probes.WorkaroundsHost, WorkaroundsRecorder {
+    let state: std.sync.Shared<std.sync.Mutex<WorkaroundsState>> = begin_workarounds(move script)
+    fn fetch_latest_commit(configuration: str) -> str fails { kintsugi.common.Trouble } {
+        let fetched = std.sync.Shared.with_mutex<WorkaroundsState, Option<str>>(state, |mut st: WorkaroundsState| -> Option<str> {
+            st.fetched_for = .Some(configuration.clone())
+            st.script.fetch_result.clone()
+        })
+        fetched ?? fail kintsugi.common.trouble("fetch failed")
+    }
+    fn run_kin_in_clean_checkout(_configuration: str, revision: str, kin_command: str) -> str fails { kintsugi.common.Trouble } {
+        let result = std.sync.Shared.with_mutex<WorkaroundsState, Option<str>>(state, |mut st: WorkaroundsState| -> Option<str> {
+            st.kin_called = true
+            st.kin_revision = .Some(revision.clone())
+            st.kin_command = .Some(kin_command.clone())
+            st.script.kin_result.clone()
+        })
+        result ?? fail kintsugi.common.trouble("kin failed")
+    }
+    fn write_stdout(line: str) {
+        std.sync.Shared.with_mutex<WorkaroundsState, ()>(state, |mut st: WorkaroundsState| {
+            st.stdout_lines.push(line.clone())
+        })
+    }
+    fn write_stderr(line: str) {
+        std.sync.Shared.with_mutex<WorkaroundsState, ()>(state, |mut st: WorkaroundsState| {
+            st.stderr_lines.push(line.clone())
+        })
+    }
+    fn fetched_for() -> Option<str> {
+        std.sync.Shared.with_mutex<WorkaroundsState, Option<str>>(state, |mut st: WorkaroundsState| -> Option<str> {
+            st.fetched_for.clone()
+        })
+    }
+    fn kin_called() -> bool {
+        std.sync.Shared.with_mutex<WorkaroundsState, bool>(state, |mut st: WorkaroundsState| -> bool {
+            st.kin_called
+        })
+    }
+    fn kin_revision() -> Option<str> {
+        std.sync.Shared.with_mutex<WorkaroundsState, Option<str>>(state, |mut st: WorkaroundsState| -> Option<str> {
+            st.kin_revision.clone()
+        })
+    }
+    fn kin_command() -> Option<str> {
+        std.sync.Shared.with_mutex<WorkaroundsState, Option<str>>(state, |mut st: WorkaroundsState| -> Option<str> {
+            st.kin_command.clone()
+        })
+    }
+    fn stdout_joined() -> str {
+        std.sync.Shared.with_mutex<WorkaroundsState, str>(state, |mut st: WorkaroundsState| -> str {
+            std.text.join(st.stdout_lines, "\n")
+        })
+    }
+    fn stderr_joined() -> str {
+        std.sync.Shared.with_mutex<WorkaroundsState, str>(state, |mut st: WorkaroundsState| -> str {
+            std.text.join(st.stderr_lines, "\n")
+        })
+    }
+}
+
+test "first run with --if-due executes probe and writes record" {
+    let summary = execute_probe(
+        default_on_change_config(.Some("hash-before")),
+        true,
+        ProbeScript { now_seconds: 1_700_000_000, output: .Succeeded { stdout: "0\n" } },
+    )?
+    assert summary.ran_count == 1
+    assert summary.last_timeout == 7_200
+    assert summary.stdout == "Reading: 0. Target: at most 0."
+    assert summary.stderr == ""
+    let expected = "# ran for hash-before\nkintsugi_probe_reading{$LABELS} 0\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1700000000\n"
+    assert summary.record == .Some(expected)
+}
+
+test "unchanged onChange skips probe when --if-due is set" {
+    let existing = "# ran for hash-before\nkintsugi_probe_reading{$LABELS} 0\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1700000000\n"
+    let summary = execute_probe(
+        default_on_change_config(.Some("hash-before")),
+        true,
+        ProbeScript {
+            initial_record: .Some(existing.clone()),
+            now_seconds: 1_700_003_600,
+            output: .Succeeded { stdout: "5\n" },
+        },
+    )?
+    assert summary.ran_count == 0
+    assert summary.stdout == ""
+    assert summary.stderr == ""
+    assert summary.record == .Some(existing)
+}
+
+test "changed onChange reruns probe when --if-due is set" {
+    let existing = "# ran for hash-before\nkintsugi_probe_reading{$LABELS} 0\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1700000000\n"
+    let summary = execute_probe(
+        default_on_change_config(.Some("hash-after")),
+        true,
+        ProbeScript {
+            initial_record: .Some(existing),
+            now_seconds: 1_700_003_600,
+            output: .Succeeded { stdout: "1\n" },
+        },
+    )?
+    assert summary.ran_count == 1
+    assert summary.stdout == "Reading: 1. Target: at most 0."
+    let expected = "# ran for hash-after\nkintsugi_probe_reading{$LABELS} 1\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1700003600\n"
+    assert summary.record == .Some(expected)
+}
+
+test "manual rerun ignores unchanged onChange and interval" {
+    let existing = "# ran for hash-before\nkintsugi_probe_reading{$LABELS} 1\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1700000000\n"
+    let summary = execute_probe(
+        default_on_change_config(.Some("hash-before")),
+        false,
+        ProbeScript {
+            initial_record: .Some(existing),
+            now_seconds: 1_700_000_010,
+            output: .Succeeded { stdout: "0\n" },
+        },
+    )?
+    assert summary.ran_count == 1
+    assert summary.stdout == "Reading: 0. Target: at most 0."
+    let expected = "# ran for hash-before\nkintsugi_probe_reading{$LABELS} 0\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1700000010\n"
+    assert summary.record == .Some(expected)
+}
+
+test "failed onChange keeps last reading and is retried on next --if-due" {
+    let existing = "# ran for hash-after\nkintsugi_probe_reading{$LABELS} 0\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1700000000\n"
+    let failed = execute_probe(
+        default_on_change_config(.Some("hash-before")),
+        true,
+        ProbeScript {
+            initial_record: .Some(existing),
+            now_seconds: 1_700_000_100,
+            output: .Exited { status: 1 },
+        },
+    )?
+    assert failed.ran_count == 1
+    assert failed.stdout == ""
+    assert failed.stderr == "Could not tell: the check ended with status 1."
+    let failed_record = "# ran for hash-before\nkintsugi_probe_reading{$LABELS} 0\nkintsugi_probe_success{$LABELS} 0\nkintsugi_probe_last_run_seconds{$LABELS} 1700000100\n"
+    assert failed.record == .Some(failed_record.clone())
+
+    let retried = execute_probe(
+        default_on_change_config(.Some("hash-before")),
+        true,
+        ProbeScript {
+            initial_record: .Some(failed_record),
+            now_seconds: 1_700_000_200,
+            output: .Succeeded { stdout: "2\n" },
+        },
+    )?
+    assert retried.ran_count == 1
+    assert retried.stdout == "Reading: 2. Target: at most 0."
+    let retried_record = "# ran for hash-before\nkintsugi_probe_reading{$LABELS} 2\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1700000200\n"
+    assert retried.record == .Some(retried_record)
+}
+
+test "timeout records failure status 124 and keeps last reading" {
+    let existing = "kintsugi_probe_reading{$LABELS} 42\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1000\n"
+    let summary = execute_probe(
+        default_interval_config(300, 300),
+        false,
+        ProbeScript {
+            initial_record: .Some(existing),
+            now_seconds: 1_400,
+            output: .Exited { status: 124 },
+        },
+    )?
+    assert summary.ran_count == 1
+    assert summary.stderr == "Could not tell: the check ended with status 124."
+    let expected = "kintsugi_probe_reading{$LABELS} 42\nkintsugi_probe_success{$LABELS} 0\nkintsugi_probe_last_run_seconds{$LABELS} 1400\n"
+    assert summary.record == .Some(expected)
+}
+
+test "interval due boundary uses interval minus half tick" {
+    let existing = "kintsugi_probe_reading{$LABELS} 5\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1000\n"
+    let config = default_interval_config(3_600, 3_600)
+    let before = execute_probe(
+        config,
+        true,
+        ProbeScript {
+            initial_record: .Some(existing.clone()),
+            now_seconds: 2_799,
+            output: .Succeeded { stdout: "6\n" },
+        },
+    )?
+    assert before.ran_count == 0
+
+    let backwards = execute_probe(
+        config,
+        true,
+        ProbeScript {
+            initial_record: .Some(existing.clone()),
+            now_seconds: 500,
+            output: .Succeeded { stdout: "6\n" },
+        },
+    )?
+    assert backwards.ran_count == 0
+
+    let exact = execute_probe(
+        config,
+        true,
+        ProbeScript {
+            initial_record: .Some(existing.clone()),
+            now_seconds: 2_800,
+            output: .Succeeded { stdout: "6\n" },
+        },
+    )?
+    assert exact.ran_count == 1
+    assert exact.stdout == "Reading: 6. Target: at least 1."
+
+    let odd_config = default_interval_config(61, 61)
+    let odd_before = execute_probe(
+        odd_config,
+        true,
+        ProbeScript {
+            initial_record: .Some(existing.clone()),
+            now_seconds: 1_030,
+            output: .Succeeded { stdout: "6\n" },
+        },
+    )?
+    assert odd_before.ran_count == 0
+
+    let odd_exact = execute_probe(
+        odd_config,
+        true,
+        ProbeScript {
+            initial_record: .Some(existing),
+            now_seconds: 1_031,
+            output: .Succeeded { stdout: "6\n" },
+        },
+    )?
+    assert odd_exact.ran_count == 1
+}
+
+test "empty output drops previous reading and reports no activity" {
+    let existing = "kintsugi_probe_reading{$LABELS} 9\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1000\n"
+    let summary = execute_probe(
+        default_interval_config(300, 300),
+        false,
+        ProbeScript {
+            initial_record: .Some(existing),
+            now_seconds: 1_500,
+            output: .Succeeded { stdout: "  \n" },
+        },
+    )?
+    assert summary.ran_count == 1
+    assert summary.stdout == "No activity to measure."
+    assert summary.stderr == ""
+    let expected = "kintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1500\n"
+    assert summary.record == .Some(expected)
+}
+
+test "invalid output keeps previous reading and marks failure" {
+    let existing = "kintsugi_probe_reading{$LABELS} 7.5\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 1000\n"
+    let summary = execute_probe(
+        default_interval_config(300, 300),
+        false,
+        ProbeScript {
+            initial_record: .Some(existing),
+            now_seconds: 1_500,
+            output: .Succeeded { stdout: "not a number\n" },
+        },
+    )?
+    assert summary.ran_count == 1
+    assert summary.stdout == ""
+    assert summary.stderr == "Could not tell: the check must print one number, or nothing when there was no activity."
+    let expected = "kintsugi_probe_reading{$LABELS} 7.5\nkintsugi_probe_success{$LABELS} 0\nkintsugi_probe_last_run_seconds{$LABELS} 1500\n"
+    assert summary.record == .Some(expected)
+}
+
+test "numeric validation matches probe regex edge cases" {
+    assert kintsugi.probes.is_valid_number("0")
+    assert kintsugi.probes.is_valid_number("-0")
+    assert kintsugi.probes.is_valid_number("42")
+    assert kintsugi.probes.is_valid_number("-3.14")
+    assert kintsugi.probes.is_valid_number("1e5")
+    assert kintsugi.probes.is_valid_number("1E+5")
+    assert kintsugi.probes.is_valid_number("-1.25e-10")
+    assert !kintsugi.probes.is_valid_number("")
+    assert !kintsugi.probes.is_valid_number("-")
+    assert !kintsugi.probes.is_valid_number("+1")
+    assert !kintsugi.probes.is_valid_number("3.")
+    assert !kintsugi.probes.is_valid_number(".5")
+    assert !kintsugi.probes.is_valid_number("1e")
+    assert !kintsugi.probes.is_valid_number("1e+")
+    assert !kintsugi.probes.is_valid_number("1e1.5")
+    assert !kintsugi.probes.is_valid_number("NaN")
+    assert !kintsugi.probes.is_valid_number("1 2")
+    assert !kintsugi.probes.is_valid_number("1\n2")
+
+    let sci = execute_probe(
+        default_interval_config(300, 300),
+        false,
+        ProbeScript {
+            now_seconds: 2_000,
+            output: .Succeeded { stdout: "-1.25e-10\n" },
+        },
+    )?
+    assert sci.stdout == "Reading: -1.25e-10. Target: at least 1."
+    assert sci.stderr == ""
+    let expected = "kintsugi_probe_reading{$LABELS} -1.25e-10\nkintsugi_probe_success{$LABELS} 1\nkintsugi_probe_last_run_seconds{$LABELS} 2000\n"
+    assert sci.record == .Some(expected)
+}
+
+test "workarounds probe prints count and formats entries to stderr" {
+    let payload = "[{\"name\":\"pin\",\"scope\":\"NixOS\",\"hosts\":[\"alpha\",\"beta\"],\"act\":[\"Remove the pin.\",\"Verify builds.\"]},{\"name\":\"overlay\",\"scope\":\"Home Manager\",\"hosts\":[\"demo\"],\"act\":[\"Drop the overlay.\"]}]"
+    provide { WorkaroundsRecorder.Scripted(WorkaroundsScript { kin_result: .Some(payload) }) } {
+        kintsugi.probes.run_workarounds_probe("/srv/config", "/custom/kin")?
+        assert WorkaroundsRecorder.fetched_for() == .Some("/srv/config")
+        assert WorkaroundsRecorder.kin_called()
+        assert WorkaroundsRecorder.kin_revision() == .Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        assert WorkaroundsRecorder.kin_command() == .Some("/custom/kin")
+        assert WorkaroundsRecorder.stdout_joined() == "2"
+        let expected_err = "## pin (alpha, beta, NixOS)\n\nRemove the pin.\n\nVerify builds.\n\n## overlay (demo, Home Manager)\n\nDrop the overlay.\n"
+        assert WorkaroundsRecorder.stderr_joined() == expected_err
+    }
+}
+
+test "workarounds probe prints zero with empty stderr for empty array" {
+    provide { WorkaroundsRecorder.Scripted(WorkaroundsScript { kin_result: .Some("[]") }) } {
+        kintsugi.probes.run_workarounds_probe("/srv/config", "kin")?
+        assert WorkaroundsRecorder.stdout_joined() == "0"
+        assert WorkaroundsRecorder.stderr_joined() == ""
+    }
+}
+
+test "workarounds probe propagates fetch, kin, and json failures" {
+    provide { WorkaroundsRecorder.Scripted(WorkaroundsScript { fetch_result: .None }) } {
+        let err = try {
+            kintsugi.probes.run_workarounds_probe("/srv/config", "kin")?
+            ""
+        } catch {
+            kintsugi.common.Trouble { message } => message,
+        }
+        assert err == "fetch failed"
+        assert !WorkaroundsRecorder.kin_called()
+        assert WorkaroundsRecorder.stdout_joined() == ""
+    }
+
+    provide { WorkaroundsRecorder.Scripted(WorkaroundsScript { kin_result: .None }) } {
+        let err = try {
+            kintsugi.probes.run_workarounds_probe("/srv/config", "kin")?
+            ""
+        } catch {
+            kintsugi.common.Trouble { message } => message,
+        }
+        assert err == "kin failed"
+        assert WorkaroundsRecorder.stdout_joined() == ""
+    }
+
+    provide { WorkaroundsRecorder.Scripted(WorkaroundsScript { kin_result: .Some("{bad") }) } {
+        let err = try {
+            kintsugi.probes.run_workarounds_probe("/srv/config", "kin")?
+            ""
+        } catch {
+            kintsugi.common.Trouble { message } => message,
+        }
+        assert err.starts_with("could not parse workarounds JSON:")
+        assert WorkaroundsRecorder.stdout_joined() == ""
+    }
+}
+
+test "file lock blocks non-blocking contention and releases on close" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-probe-lock")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let lock_path = "${std.r#test.TempDir.path(dir)}/unit.lock"
+        let was_busy = {
+            let first = kintsugi.probes.host.acquire_lock(lock_path, true)?
+            let .Some(fd1) = first else {
+                assert false
+                return ()
+            }
+            defer {
+                std.sys.Fs.close(move fd1) catch {
+                    std.sys.IoError { .. } => assert false,
+                }
+            }
+            match kintsugi.probes.host.acquire_lock(lock_path, true)? {
+                .None => true,
+                .Some(fd2) => {
+                    std.sys.Fs.close(move fd2)?
+                    false
+                },
+            }
+        }
+        assert was_busy
+        let third = kintsugi.probes.host.acquire_lock(lock_path, true)?
+        let reacquired = match third {
+            .Some(fd3) => {
+                std.sys.Fs.close(move fd3)?
+                true
+            },
+            .None => false,
+        }
+        assert reacquired
+    }
+}
+
+test "atomic record write creates and replaces prom file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kintsugi-probe-prom")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let prom_path = "${std.r#test.TempDir.path(dir)}/unit.prom"
+        kintsugi.probes.host.write_record_atomic(prom_path, "first\n")?
+        assert std.sys.Fs.read_text(prom_path)? == "first\n"
+        kintsugi.probes.host.write_record_atomic(prom_path, "second\n")?
+        assert std.sys.Fs.read_text(prom_path)? == "second\n"
+    }
+}
