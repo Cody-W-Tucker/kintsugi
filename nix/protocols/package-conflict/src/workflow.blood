@@ -127,7 +127,7 @@ priv fn settle() -> Status needs { Desk } fails { Trouble } {
 priv fn hand_over(reason: str, details: str) -> str needs { Desk } fails { Trouble } {
     Desk.ask(
         "The package repair needs you: $reason",
-        "$reason\n\n$details\n\nYour answer goes to an agent that can act on it.",
+        "$reason\n\n$details",
     )?
     "I asked the person what to do. $reason"
 }

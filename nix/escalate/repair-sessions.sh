@@ -85,7 +85,7 @@ run_agent() {
     agent_stopped=1
     summary="$NO_AGENT The agent stopped with an error."$'\n\n'"$summary"
     if [ -e "$session/protocol" ] || [ -e "$session/handoff" ]; then
-      failed=("$session" "An answer on the board goes to an agent that can act on it.")
+      failed=("$session" "")
     fi
     task=$(notify_as "${failed[0]}" ask "$NO_AGENT ${headline:0:180}" <<<"$text"$'\n\n'"The agent stopped with an error at $(date '+%H:%M on %B %-d'). To see why: journalctl -u $SERVICE_NAME. ${failed[1]}") || status=$?
   fi
