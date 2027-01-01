@@ -149,24 +149,6 @@ priv fn used_up_agent_tries(problem: str, max_tries: u64) -> bool needs { AlertS
     AlertStore.file_exists("$problem.left-to-person") || AlertStore.count_agent_tries(problem) >= max_tries
 }
 
-priv fn first_sentence(summary: str) -> str {
-    let idx = summary.find(". ") catch {
-        NotFound { .. } => return summary.clone(),
-    }
-    summary[0..idx].clone()
-}
-
-priv fn truncate_chars(text: str, max_chars: u64) -> str {
-    let count: u64 = 0
-    let byte_pos: u64 = 0
-    while byte_pos < text.len() && count < max_chars {
-        let decoded = std.text.decode_char(text, byte_pos)
-        byte_pos += decoded.len
-        count += 1
-    }
-    text[0..byte_pos].clone()
-}
-
 priv fn format_checked_date() -> str needs { std.sys.Clock } {
     let now = std.sys.Clock.wall()
     let dt = std.time.local(now) catch {
@@ -177,9 +159,9 @@ priv fn format_checked_date() -> str needs { std.sys.Clock } {
 }
 
 priv fn format_ask_title(headline: str, summary: str) -> str {
-    let stem = first_sentence(summary)
+    let stem = kintsugi.escalate.first_sentence(summary)
     let raw = if headline.is_empty() { stem } else { "$headline $stem" }
-    truncate_chars(raw, MAX_TITLE_CHARS)
+    kintsugi.escalate.truncate_chars(raw, MAX_TITLE_CHARS)
 }
 
 priv fn alert_problem_details(alert: FiringAlert, host: str) -> kintsugi.escalate.ProblemDetails {
