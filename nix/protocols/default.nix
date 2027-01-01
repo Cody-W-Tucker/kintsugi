@@ -39,9 +39,17 @@ let
   protocol =
     name: src:
     let
+      plumbing = builtins.concatStringsSep "\n" [
+        blood.version
+        release.hash
+        (builtins.readFile ./build.sh)
+        (builtins.readFile ./install-compiler.sh)
+        (builtins.readFile ./default.nix)
+        (builtins.readFile ../kintsugi.nix)
+      ];
       version = builtins.substring 0 12 (
         builtins.hashString "sha256" (
-          builtins.unsafeDiscardStringContext "${blood.version} ${builtins.path { path = src; }}"
+          builtins.unsafeDiscardStringContext "${plumbing} ${builtins.path { path = src; }}"
         )
       );
     in

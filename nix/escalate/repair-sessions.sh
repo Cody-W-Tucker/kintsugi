@@ -61,7 +61,7 @@ finish_protocol() {
 }
 
 run_agent() {
-  local session=$1 prompts=("$1"/prompt-*) text headline summary="" task="" status=0
+  local session=$1 prompts=("$1"/prompt-*) text headline summary="" task="" status=0 failed=("repair-failed" "Answers here do not start an agent.")
   local command=("$AGENT_COMMAND" "$1") limit=4h protocol=""
   if [ ! -e "${prompts[0]}" ]; then
     return 0
@@ -83,7 +83,10 @@ run_agent() {
     summary=${summary:-The agent finished without a summary.}
   else
     summary="$NO_AGENT The agent stopped with an error."$'\n\n'"$summary"
-    task=$(notify_as repair-failed ask "$NO_AGENT ${headline:0:180}" <<<"$text"$'\n\n'"The agent stopped with an error at $(date '+%H:%M on %B %-d'). To see why: journalctl -u $SERVICE_NAME. Answers here do not start an agent.") || status=$?
+    if [ -e "$session/protocol" ]; then
+      failed=("$session" "Your answer goes to an agent that can act on it.")
+    fi
+    task=$(notify_as "${failed[0]}" ask "$NO_AGENT ${headline:0:180}" <<<"$text"$'\n\n'"The agent stopped with an error at $(date '+%H:%M on %B %-d'). To see why: journalctl -u $SERVICE_NAME. ${failed[1]}") || status=$?
   fi
   if [ -e "$session/protocol" ]; then
     finish_protocol "$session" "$text" "$summary"
