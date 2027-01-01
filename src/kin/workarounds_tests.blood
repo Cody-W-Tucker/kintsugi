@@ -61,6 +61,7 @@ test "workarounds --json matches all six fixture cases from checks/workarounds.n
         fixed: fixture_fixed(),
         unclear: fixture_unclear(),
         mode: .TestedJson,
+        any_host_read: true,
         host_errors: [],
     })
     let doc = std.json.Doc.parse(rendered)?
@@ -114,6 +115,7 @@ test "workarounds human-readable mode shows kept note, probes, and unclear secti
         fixed: fixture_fixed(),
         unclear: fixture_unclear(),
         mode: .Tested,
+        any_host_read: true,
         host_errors: [],
     })
     assert rendered.starts_with("6 workarounds, soonest review first:\n")
@@ -138,6 +140,7 @@ test "workarounds review-date boundary and scope disambiguation" {
         fixed: [],
         unclear: [],
         mode: .List,
+        any_host_read: true,
         host_errors: [],
     })
     let expected = """
@@ -157,6 +160,7 @@ Act on these:
         fixed: [],
         unclear: [],
         mode: .List,
+        any_host_read: true,
         host_errors: [],
     })
     assert before_due.contains("None is past its review date or known to be unneeded.\n")
@@ -283,7 +287,7 @@ test "run_workarounds handles missing flake, eval failure, empty hosts, and empt
         let empty_json = provide {
             ScriptedWorkarounds(ScriptedWorkaroundsEnv {
                 hosts_outcome: .Hosts { hosts: ["h1"] },
-                workarounds_by_host: by_host,
+                workarounds_by_host: by_host.clone(),
                 probe_outcomes: Map.new(),
                 today: "2026-06-15",
             })
@@ -292,5 +296,36 @@ test "run_workarounds handles missing flake, eval failure, empty hosts, and empt
         }
         assert empty_json.exit_code == 0
         assert empty_json.stdout == "[]\n"
+
+        let empty_list = provide {
+            ScriptedWorkarounds(ScriptedWorkaroundsEnv {
+                hosts_outcome: .Hosts { hosts: ["h1"] },
+                workarounds_by_host: by_host.clone(),
+                probe_outcomes: Map.new(),
+                today: "2026-06-15",
+            })
+        } {
+            kintsugi.kin.run_workarounds("/repo", .List)
+        }
+        assert empty_list.exit_code == 0
+        assert empty_list.stdout.contains("0 workarounds, soonest review first:\n")
+        assert empty_list.stdout.contains("None is past its review date or known to be unneeded.\n")
+
+        let mixed_by_host: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        mixed_by_host.insert("h1", .Evaluated { json: "[]" })
+        mixed_by_host.insert("h2", .Failed { stderr: "error: broken host" })
+        let mixed_list = provide {
+            ScriptedWorkarounds(ScriptedWorkaroundsEnv {
+                hosts_outcome: .Hosts { hosts: ["h1", "h2"] },
+                workarounds_by_host: mixed_by_host,
+                probe_outcomes: Map.new(),
+                today: "2026-06-15",
+            })
+        } {
+            kintsugi.kin.run_workarounds("/repo", .List)
+        }
+        assert mixed_list.exit_code == 0
+        assert mixed_list.stdout.contains("The workarounds of h2 could not be read, though it may still build: error: broken host\n")
+        assert mixed_list.stdout.contains("0 workarounds, soonest review first:\n")
     }
 }

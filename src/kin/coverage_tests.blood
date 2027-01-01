@@ -338,6 +338,98 @@ Needs this change leaves with a missing component, which the host does not have.
     }
 }
 
+test "run_coverage_changed still reports when the cache directory is unwritable" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let baseref = "git+file:///repo?rev=base111"
+        let base_h1 = """
+{"components":2,"names":["services.old","services.kept"],"needs":[],"uncovered":[{"component":"services.old","at":["a.nix"]}],"missing":[{"need":"n1","component":"services.preexisting"}]}
+"""
+        let curr_h1 = """
+{"components":3,"names":["services.old","services.kept","services.added"],"needs":[{"name":"unwatched","experience":"Not listed in changed.","partOf":null,"watched":false,"components":[]}],"uncovered":[{"component":"services.old","at":["a.nix"]},{"component":"services.added","at":["b.nix","c.nix"]}],"missing":[{"need":"n1","component":"services.preexisting"},{"need":"n2","component":"services.nowgone"}]}
+"""
+        std.sys.Fs.write("/cache-file", std.bytes.of_str("not a directory"))?
+
+        let hosts: Map<str, kintsugi.kin.HostListOutcome> = Map.new()
+        hosts.insert("/repo", .Hosts { hosts: ["h1"] })
+        hosts.insert(baseref.clone(), .Hosts { hosts: ["h1"] })
+        let comps: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        comps.insert("/repo|h1", .Evaluated { json: curr_h1 })
+        comps.insert("$baseref|h1", .Evaluated { json: base_h1 })
+        let state = ScriptedCoverageState {
+            hosts_by_ref: hosts,
+            components_by_key: comps,
+            upstream_base: .Some("base111"),
+            has_nix_changes: true,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let (res, calls) = provide { EvalLog.Scripted(move state) } {
+            let out = kintsugi.kin.run_coverage_changed("/repo", .Some("/cache-file"))
+            (out, EvalLog.eval_calls())
+        }
+        let expected = """
+Uncovered components this change adds, which no need explains. Nothing in the project uses them, so their reason lives outside the code. Where someone relies on one and the reason is not obvious, declare the need in kintsugi.needs beside the code that serves it; otherwise leave it:
+  h1: services.added (b.nix, c.nix)
+
+Needs this change leaves with a missing component, which the host does not have. Name what serves each one now in its servedBy, or delete the need if nobody relies on it anymore:
+  h1: `n2` named services.nowgone
+
+"""
+        assert res.exit_code == 0
+        assert res.stdout == expected
+        assert calls.contains("hosts:$baseref")
+        assert calls.contains("comp:$baseref:h1")
+    }
+}
+
+test "run_coverage_changed re-evaluates when the cached base hosts list is unreadable" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write("/repo/flake.nix", std.bytes.of_str("{}"))?
+        let baseref = "git+file:///repo?rev=base111"
+        let base_h1 = """
+{"components":2,"names":["services.old","services.kept"],"needs":[],"uncovered":[{"component":"services.old","at":["a.nix"]}],"missing":[{"need":"n1","component":"services.preexisting"}]}
+"""
+        let curr_h1 = """
+{"components":3,"names":["services.old","services.kept","services.added"],"needs":[{"name":"unwatched","experience":"Not listed in changed.","partOf":null,"watched":false,"components":[]}],"uncovered":[{"component":"services.old","at":["a.nix"]},{"component":"services.added","at":["b.nix","c.nix"]}],"missing":[{"need":"n1","component":"services.preexisting"},{"need":"n2","component":"services.nowgone"}]}
+"""
+        std.sys.Fs.make_dir_all("/cache-dir-list/base111-hosts.list")?
+
+        let hosts: Map<str, kintsugi.kin.HostListOutcome> = Map.new()
+        hosts.insert("/repo", .Hosts { hosts: ["h1"] })
+        hosts.insert(baseref.clone(), .Hosts { hosts: ["h1"] })
+        let comps: Map<str, kintsugi.kin.RawEvalOutcome> = Map.new()
+        comps.insert("/repo|h1", .Evaluated { json: curr_h1 })
+        comps.insert("$baseref|h1", .Evaluated { json: base_h1 })
+        let state = ScriptedCoverageState {
+            hosts_by_ref: hosts,
+            components_by_key: comps,
+            upstream_base: .Some("base111"),
+            has_nix_changes: true,
+            commit_exists: true,
+            base_has_flake: true,
+        }
+        let (res, calls) = provide { EvalLog.Scripted(move state) } {
+            let out = kintsugi.kin.run_coverage_changed("/repo", .Some("/cache-dir-list"))
+            (out, EvalLog.eval_calls())
+        }
+        let expected = """
+Uncovered components this change adds, which no need explains. Nothing in the project uses them, so their reason lives outside the code. Where someone relies on one and the reason is not obvious, declare the need in kintsugi.needs beside the code that serves it; otherwise leave it:
+  h1: services.added (b.nix, c.nix)
+
+Needs this change leaves with a missing component, which the host does not have. Name what serves each one now in its servedBy, or delete the need if nobody relies on it anymore:
+  h1: `n2` named services.nowgone
+
+"""
+        assert res.exit_code == 0
+        assert res.stdout == expected
+        assert !res.stdout.contains("the base flake does not evaluate")
+        assert calls.contains("hosts:$baseref")
+    }
+}
+
 test "run_needs prints per-host errors alongside needs tree" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo")?

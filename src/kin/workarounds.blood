@@ -27,6 +27,7 @@ pub struct WorkaroundsReportInput {
     pub fixed: Vec<FixedProbe>
     pub unclear: Vec<UnclearProbe>
     pub mode: WorkaroundsMode
+    pub any_host_read: bool
     pub host_errors: Vec<str>
 }
 
@@ -254,7 +255,7 @@ pub fn format_workarounds(input: WorkaroundsReportInput) -> str {
     for err_line in input.host_errors {
         sections.push(Section { heading: err_line.clone(), lines: [] })
     }
-    if !input.entries.is_empty() {
+    if input.any_host_read {
         let body: Vec<str> = []
         let act_lines: Vec<str> = []
         for group in groups {
