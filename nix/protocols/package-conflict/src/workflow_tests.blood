@@ -131,7 +131,7 @@ test "a blocked repair is never retried" {
 }
 
 test "a merge contained in a newer upstream is retried at upstream" {
-    assert performed(Script { statuses: [.Failed, .Running, .Healthy], heads: [OLD, NEW, THIRD], contained: ["$NEW $THIRD"] })? == "diagnose, repair, retry $THIRD"
+    assert performed(Script { statuses: [.Failed, .Running, .Healthy], heads: [OLD, THIRD], contained: ["$NEW $THIRD"] })? == "diagnose, repair, retry $THIRD"
 }
 
 test "a merge upstream already had is never retried" {
