@@ -34,16 +34,30 @@ priv fn has_flake_nix(root: str) -> bool needs { std.sys.Fs } {
     st.kind == .File
 }
 
-priv fn read_non_empty_file(path: str) -> Option<str> needs { std.sys.Fs } {
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
     let content = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => return .None,
         std.Malformed { .. } => return .None,
+    }
+    .Some(content)
+}
+
+priv fn read_non_empty_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(content) = read_text_opt(path) else {
+        return .None
     }
     if content.is_empty() {
         .None
     } else {
         .Some(content)
     }
+}
+
+priv fn try_parse_host_coverage(host: str, raw: str) -> Option<HostCoverage> {
+    let parsed = parse_host_coverage(host, raw) catch {
+        kintsugi.common.Trouble { .. } => return .None,
+    }
+    .Some(parsed)
 }
 
 priv fn parse_host_lines(text: str) -> Vec<str> {
@@ -104,7 +118,7 @@ priv fn load_base_hosts(
 ) -> BaseHostsOutcome needs { NixEval, Git, std.sys.Fs, std.sys.Stdio } {
     let cache_path = "${ctx.cache_dir}/${ctx.base}-hosts.list"
     if !ctx.cache_dir.is_empty() {
-        if read_non_empty_file(cache_path) is .Some(content) {
+        if read_text_opt(cache_path) is .Some(content) {
             return .Ready { hosts: parse_host_lines(content) }
         }
     }
@@ -183,7 +197,14 @@ pub fn run_coverage_changed(
             } else {
                 let base_cache = "$cache_dir_str/$base-$key.json"
                 if read_non_empty_file(base_cache) is .Some(raw) {
-                    cached_base.insert(host.clone(), raw)
+                    match try_parse_host_coverage(host.clone(), raw.clone()) {
+                        .Some(_) => {
+                            cached_base.insert(host.clone(), raw)
+                        },
+                        .None => {
+                            jobs.push(EvalJob { host: host.clone(), is_base: true, cache_path: base_cache })
+                        },
+                    }
                 } else {
                     jobs.push(EvalJob { host: host.clone(), is_base: true, cache_path: base_cache })
                 }
