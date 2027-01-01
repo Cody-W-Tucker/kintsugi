@@ -321,6 +321,7 @@ let
     NOTIFY_COMMAND = cfg.notify.command;
     INSTRUCTIONS = cfg.instructions;
     REPAIR_DIR = "/var/lib/kintsugi/repair-sessions";
+    PROTOCOLS_DIR = "${approvedProtocols}";
     REMIND_SECONDS = toString (durationSeconds cfg.timing.remindAfter);
     MAX_TRIES = toString cfg.timing.maxTries;
   };
@@ -358,6 +359,38 @@ let
     };
     text = commonScript + builtins.readFile ./escalate/escalate-alerts.sh;
   };
+
+  protocolPackages = import ./protocols { inherit pkgs; };
+  packageConflict = cfg.protocols.package-conflict;
+  packageConflictApproved =
+    packageConflict != null && packageConflict.approved == packageConflict.version;
+  packageConflictCommand = pkgs.writeShellApplication {
+    name = "kintsugi-package-conflict";
+    inherit excludeShellChecks;
+    runtimeEnv = {
+      AGENT_COMMAND = cfg.agent.command;
+      NOTIFY_COMMAND = cfg.notify.command;
+      DIAGNOSE_COMMAND = packageConflict.diagnose;
+      EVIDENCE_COMMAND = packageConflict.evidence;
+      STATUS_COMMAND = packageConflict.status;
+      HEAD_COMMAND = packageConflict.head;
+      RETRY_COMMAND = packageConflict.retry;
+    };
+    text = ''
+      exec ${lib.getExe protocolPackages.package-conflict} "$@"
+    '';
+  };
+  approvedProtocols = pkgs.linkFarm "kintsugi-protocols" (
+    lib.optionalAttrs packageConflictApproved {
+      package-conflict = lib.getExe packageConflictCommand;
+    }
+  );
+  commandOption =
+    description:
+    mkOption {
+      type = types.str;
+      inherit description;
+    };
 
   prometheusPort = config.services.prometheus.port or 9090;
   prometheusEnabled = config.services.prometheus.enable or false;
@@ -431,6 +464,34 @@ in
       description = "Instructions appended to the end of every message sent to the agent.";
     };
 
+    protocols.package-conflict = mkOption {
+      default = null;
+      description = "The protocol for package conflicts that stop a build or upgrade. Reports sent with `escalate --protocol package-conflict` follow it once its version is approved, and go to the agent without it until then.";
+      type = types.nullOr (
+        types.submodule {
+          options = {
+            version = mkOption {
+              type = types.str;
+              readOnly = true;
+              default = protocolPackages.package-conflict.version;
+              defaultText = lib.literalMD "a hash of the protocol's code, prompts and scenarios";
+              description = "The version of the protocol this configuration contains.";
+            };
+            approved = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              description = "The version a person approved after `kintsugi-package-conflict replay` passed. Any change to the code, prompts or scenarios needs a new approval.";
+            };
+            diagnose = commandOption "Program that answers one question without tools or a session. It receives the question on stdin and prints the answer on stdout.";
+            evidence = commandOption "Program that prints the logs of the failed build or upgrade.";
+            status = commandOption "Program that prints `healthy`, `running` or `failed` for the builds and upgrades together.";
+            head = commandOption "Program that prints the full commit id the next build would use.";
+            retry = commandOption "Program that requests a new build and upgrade of the commit id in its first argument, without waiting for it.";
+          };
+        }
+      );
+    };
+
     timing = {
       checkInterval = mkOption {
         type = duration;
@@ -458,7 +519,7 @@ in
     package = mkOption {
       type = types.package;
       readOnly = true;
-      description = "The `escalate` command for consumers that report a problem directly. It takes `<need> <summary> <runbook>` and builds the same message without a reading.";
+      description = "The `escalate` command for consumers that report a problem directly. It takes `[--protocol <name>] <need> <summary> <runbook>` and builds the same message without a reading.";
     };
   };
 
@@ -502,6 +563,10 @@ in
           message = "Kintsugi is enabled and needs declare alerts or objectives, but Prometheus is not enabled on this host. Enable `services.prometheus.enable` or remove the watched needs.";
         }
       ];
+
+      warnings =
+        lib.optional (cfg.enable && packageConflict != null && !packageConflictApproved)
+          "Kintsugi's package-conflict protocol ${packageConflict.version} is not approved, so agents repair package conflicts without it. Run `kintsugi-package-conflict replay`, then set `services.kintsugi.protocols.package-conflict.approved` to that version.";
 
       services.kintsugi.package = escalate;
       services.prometheus.rules = lib.optional (cfg.enable && watchedEntries != [ ]) rulesJson;
@@ -547,6 +612,10 @@ in
           }) (builtins.attrValues probes)
         );
       };
+    })
+
+    (lib.mkIf (cfg.enable && packageConflict != null) {
+      environment.systemPackages = [ packageConflictCommand ];
     })
 
     (lib.mkIf cfg.enable {

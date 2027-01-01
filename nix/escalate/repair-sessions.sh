@@ -50,19 +50,45 @@ add_to_history() {
   fi
 }
 
+finish_protocol() {
+  local session=$1 task
+  printf '%s\n\nWhat happened so far:\n%s\n' "$2" "$3" >"$session/handoff"
+  task=$(cat "$session/protocol-task" 2>/dev/null || true)
+  if [ -n "$task" ] && ! notify_as "$session" "done" "$task" >/dev/null; then
+    echo "kintsugi-repair-sessions: could not close task $task of $session" >&2
+  fi
+  rm -f "$session/protocol" "$session/protocol-task"
+}
+
 run_agent() {
   local session=$1 prompts=("$1"/prompt-*) text headline summary="" task="" status=0
+  local command=("$AGENT_COMMAND" "$1") limit=4h protocol=""
   if [ ! -e "${prompts[0]}" ]; then
     return 0
   fi
   text=$(cat "${prompts[@]}")
+  if [ -e "$session/protocol" ]; then
+    if protocol=$(find_protocol "$(cat "$session/protocol")"); then
+      command=("$protocol" repair "$session")
+      limit=12h
+    elif [ -n "$INSTRUCTIONS" ]; then
+      text+=$'\n\n'"$INSTRUCTIONS"
+    fi
+  elif [ -e "$session/handoff" ]; then
+    text=$(cat "$session/handoff")$'\n\n'"$text"
+  fi
   headline=${text%%$'\n'*}
   headline=${headline%%. *}
-  if summary=$(cd "$AGENT_DIRECTORY" && export BOARD_SESSION="$session" && export BOARD_FROM=agent && printf '%s' "$text" | timeout 4h "$AGENT_COMMAND" "$session"); then
+  if summary=$(cd "$AGENT_DIRECTORY" && export BOARD_SESSION="$session" && export BOARD_FROM=agent && printf '%s' "$text" | timeout "$limit" "${command[@]}"); then
     summary=${summary:-The agent finished without a summary.}
   else
     summary="$NO_AGENT The agent stopped with an error."$'\n\n'"$summary"
     task=$(notify_as repair-failed ask "$NO_AGENT ${headline:0:180}" <<<"$text"$'\n\n'"The agent stopped with an error at $(date '+%H:%M on %B %-d'). To see why: journalctl -u $SERVICE_NAME. Answers here do not start an agent.") || status=$?
+  fi
+  if [ -e "$session/protocol" ]; then
+    finish_protocol "$session" "$text" "$summary"
+  else
+    rm -f "$session/handoff"
   fi
   rm -f "${prompts[@]}"
   echo "$summary"

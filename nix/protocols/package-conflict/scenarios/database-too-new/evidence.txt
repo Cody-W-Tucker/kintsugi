@@ -1,0 +1,7 @@
+Jan 01 03:50:44 nas systemd[1]: Finished Build all hosts from main for the binary cache.
+Jan 01 04:02:10 nas nixos-upgrade-start[7711]: activating the configuration...
+Jan 01 04:02:31 nas nixos-upgrade-start[7711]: restarting the following units: navidrome.service
+Jan 01 04:02:34 nas navidrome[7902]: level=fatal msg="Failed to apply new migrations" error="goose: no migration 20261214093000 in this release; database was written by a newer version"
+Jan 01 04:02:34 nas systemd[1]: navidrome.service: Main process exited, code=exited, status=1/FAILURE
+Jan 01 04:02:40 nas nixos-upgrade-start[7711]: warning: the following units failed: navidrome.service
+Jan 01 04:02:40 nas systemd[1]: nixos-upgrade.service: Main process exited, code=exited, status=4/NOPERMISSION

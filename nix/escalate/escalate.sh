@@ -1,5 +1,10 @@
+protocol=""
+if [ "${1:-}" = --protocol ] && [ $# -ge 2 ]; then
+  protocol=$2
+  shift 2
+fi
 if [ $# -ne 3 ]; then
-  echo "usage: escalate <need> <summary> <runbook>" >&2
+  echo "usage: escalate [--protocol <name>] <need> <summary> <runbook>" >&2
   exit 2
 fi
 
@@ -30,9 +35,20 @@ base=$(
   IFS=$'\n'
   printf '%s' "${parts[*]}"
 )
+if [ -n "$protocol" ] && ! find_protocol "$protocol" >/dev/null; then
+  echo "escalate: the protocol $protocol is not approved on this machine, so the agent gets this without it" >&2
+  protocol=""
+fi
 session=$(new_session)
 title=${summary%%. *}
 task=$(notify_as "$session" ask --quiet "${title:0:180}" <<<"$base"$'\n\n'"An agent is working on this and closes it once it is fixed.") || true
+if [ -n "$protocol" ]; then
+  mkdir -p "$REPAIR_DIR/$session"
+  printf '%s\n' "$task" >"$REPAIR_DIR/$session/protocol-task"
+  printf '%s\n' "$protocol" >"$REPAIR_DIR/$session/protocol"
+  tell_agent "$session" "$base"
+  exit 0
+fi
 if [ -n "$task" ]; then
   notify_name=$(basename -- "$NOTIFY_COMMAND")
   base+=$'\n\n'"Once it is fixed, run: ${notify_name} done ${task}"

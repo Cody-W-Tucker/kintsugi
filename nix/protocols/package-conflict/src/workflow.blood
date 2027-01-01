@@ -1,0 +1,185 @@
+namespace package_conflict
+
+/// What the agent may conclude from the evidence. Anything it says outside this list is `Unclear`.
+@derive(Copy, Eq, Show)
+pub enum Diagnosis {
+    PackageConflict
+    Transient
+    RebootRequired
+    ServiceDegraded
+    Unclear
+}
+
+/// Whether the builds and upgrades this protocol repairs are in order.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Healthy
+    Running
+    Failed
+}
+
+/// What the agent reported after its repair turn.
+pub enum Repair {
+    Merged { revision: str }
+    Blocked { reason: str }
+}
+
+/// The protocol could not continue; nothing after this point was attempted.
+pub struct Trouble {
+    pub message: str,
+}
+
+/// Everything the protocol may do. The workflow reaches the machine and the agent only through this.
+pub service Desk {
+    fn status() -> Status fails { Trouble };
+    fn evidence() -> str fails { Trouble };
+    fn diagnose(evidence: str, report: str) -> str fails { Trouble };
+    fn repair(evidence: str, report: str) -> str fails { Trouble };
+    /// The revision the next build would use.
+    fn head() -> str fails { Trouble };
+    fn retry(revision: str) fails { Trouble };
+    fn ask(title: str, details: str) fails { Trouble };
+    fn pause();
+}
+
+/// One reading a minute for three and a half hours.
+const MAX_READINGS: u64 = 210
+
+/// The name an agent and a scenario use for a diagnosis.
+pub fn diagnosis_name(diagnosis: Diagnosis) -> str {
+    match diagnosis {
+        .PackageConflict => "package-conflict",
+        .Transient => "transient",
+        .RebootRequired => "reboot-required",
+        .ServiceDegraded => "service-degraded",
+        .Unclear => "unclear",
+    }
+}
+
+/// The text after `label` on the reply's last line, or `.None` when that line is something else.
+priv fn answer(reply: str, label: str) -> Option<str> {
+    let last = ""
+    for line in reply.lines() {
+        let plain = line.replace("`", "").replace("*", "").trim()
+        if !plain.is_empty() {
+            last = plain
+        }
+    }
+    if last.starts_with(label) {
+        .Some(last[label.len()..last.len()].trim())
+    } else {
+        .None
+    }
+}
+
+/// Reads the agent's diagnosis. A missing or unknown one is `Unclear`.
+pub fn parse_diagnosis(reply: str) -> Diagnosis {
+    match answer(reply, "DIAGNOSIS:") ?? "" {
+        "package-conflict" => .PackageConflict,
+        "transient" => .Transient,
+        "reboot-required" => .RebootRequired,
+        "service-degraded" => .ServiceDegraded,
+        _ => .Unclear,
+    }
+}
+
+/// Whether `revision` is a full lowercase Git commit id.
+pub fn is_revision(revision: str) -> bool {
+    if revision.len() != 40 {
+        return false
+    }
+    for i in 0..revision.len() {
+        let c = revision.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            return false
+        }
+    }
+    true
+}
+
+/// Reads the agent's repair report. Without a full revision the repair counts as blocked.
+pub fn parse_repair(reply: str) -> Repair {
+    if answer(reply, "MERGED:") is .Some(revision) {
+        if is_revision(revision) {
+            return .Merged { revision: revision.clone() }
+        }
+        return .Blocked { reason: "The agent reported a merge without a full revision: $revision" }
+    }
+    if answer(reply, "BLOCKED:") is .Some(reason) {
+        return .Blocked { reason: reason.clone() }
+    }
+    .Blocked { reason: "The agent ended without saying whether its repair was merged." }
+}
+
+priv fn settle() -> Status needs { Desk } fails { Trouble } {
+    for _ in 0..MAX_READINGS {
+        let status = Desk.status()?
+        if status != .Running {
+            return status
+        }
+        Desk.pause()
+    }
+    .Running
+}
+
+priv fn hand_over(reason: str, details: str) -> str needs { Desk } fails { Trouble } {
+    Desk.ask(
+        "The package repair needs you: $reason",
+        "$reason\n\n$details\n\nYour answer goes to an agent that can act on it.",
+    )?
+    "I asked the person what to do. $reason"
+}
+
+priv fn upstream_head() -> str needs { Desk } fails { Trouble } {
+    let head = Desk.head()?
+    if !is_revision(head) {
+        fail Trouble { message: "the upstream revision is not a full commit id: $head" }
+    }
+    head
+}
+
+priv fn retry(revision: str, done: str) -> str needs { Desk } fails { Trouble } {
+    Desk.retry(revision)?
+    Desk.pause()
+    match settle()? {
+        .Healthy => "$done The retry of $revision succeeded.",
+        .Failed => hand_over("The retry failed.", "$done The retry of $revision failed again.")?,
+        .Running => hand_over("The retry did not finish in time.", "$done The retry of $revision is still running.")?,
+    }
+}
+
+priv fn repair_conflict(evidence: str, report: str) -> str needs { Desk } fails { Trouble } {
+    let before = upstream_head()?
+    let reply = Desk.repair(evidence, report)?
+    match parse_repair(reply) {
+        .Blocked { reason } => hand_over("The agent could not finish the repair.", "$reason\n\n$reply")?,
+        .Merged { revision } => {
+            let after = upstream_head()?
+            if revision == before {
+                hand_over("The agent reported a merge, but upstream did not change.", reply)?
+            } else if revision != after {
+                hand_over("The merged repair is not the current upstream revision.", "Reported: $revision\nUpstream: $after\n\n$reply")?
+            } else {
+                retry(revision, "The package conflict was fixed and merged.")?
+            }
+        },
+    }
+}
+
+/// Runs the protocol once for `report` and returns what happened, for the person to read.
+pub fn run(report: str) -> str needs { Desk } fails { Trouble } {
+    match settle()? {
+        .Healthy => return "The builds and upgrades are in order again. Nothing was changed.",
+        .Running => return hand_over("The build has not finished.", report)?,
+        .Failed => {},
+    }
+    let evidence = Desk.evidence()?
+    let reply = Desk.diagnose(evidence, report)?
+    match parse_diagnosis(reply) {
+        .PackageConflict => repair_conflict(evidence, report)?,
+        .Transient => retry(upstream_head()?, "The failure looked temporary, so nothing was changed.")?,
+        .RebootRequired => "The new system only needs a reboot, which the system's own upgrade does. Nothing was changed.\n\n$reply",
+        .ServiceDegraded => "The packages build. A service is unwell, which service monitoring handles. Nothing was changed.\n\n$reply",
+        .Unclear => hand_over("The cause is unclear.", reply)?,
+    }
+}

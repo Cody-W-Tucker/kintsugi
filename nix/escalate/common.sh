@@ -8,6 +8,11 @@ notify_as() {
   BOARD_SESSION=$session BOARD_FROM="${BOARD_FROM:-escalation}" "$NOTIFY_COMMAND" "$@"
 }
 
+find_protocol() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [ -x "$PROTOCOLS_DIR/$1" ] || return 1
+  echo "$PROTOCOLS_DIR/$1"
+}
+
 tell_agent() {
   local session=$REPAIR_DIR/$1 draft
   mkdir -p "$session"

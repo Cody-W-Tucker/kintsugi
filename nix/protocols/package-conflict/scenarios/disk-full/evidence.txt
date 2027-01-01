@@ -1,0 +1,4 @@
+Jan 01 03:22:17 nas nightly-build[3310]: Building nas from github:example/config?rev=1111111111111111111111111111111111111111
+Jan 01 03:24:51 nas nightly-build[3310]: error: writing to file: No space left on device
+Jan 01 03:24:51 nas nightly-build[3310]: error: some substitutes for the outputs of derivation '/nix/store/aa1-linux-6.18.71.drv' failed (usually happens due to networking issues)
+Jan 01 03:24:52 nas systemd[1]: nightly-build.service: Main process exited, code=exited, status=1/FAILURE

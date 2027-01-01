@@ -1,0 +1,147 @@
+namespace package_conflict.host
+
+const SECOND_NS: u64 = 1_000_000_000
+const MAX_EVIDENCE_BYTES: u64 = 40_000
+const MAX_REPORT_BYTES: u64 = 20_000
+
+/// A finished command: its exit code and trimmed standard output.
+struct Finished {
+    code: u8
+    stdout: str
+}
+
+priv fn trouble(message: str) -> package_conflict.Trouble {
+    package_conflict.Trouble { message: message.clone() }
+}
+
+/// The value of the environment variable `name`, which the Nix module sets.
+pub fn setting(name: str) -> str needs { std.sys.Env } fails { package_conflict.Trouble } {
+    std.sys.Env.var_non_empty(name) ?? fail trouble("$name is not set")
+}
+
+/// Runs the program in the environment variable `name`, feeding it `input`.
+priv fn finish(name: str, args: [str], input: str, seconds: u64) -> Finished needs {
+    std.sys.Env,
+    std.sys.Process,
+} fails { package_conflict.Trouble } {
+    let cmd = std.sys.command(setting(name)?)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd.stderr = std.sys.Stream.Inherit
+    std.sys.timeout(mut cmd, seconds * SECOND_NS)
+    let child = std.sys.spawn_stdin(cmd) catch {
+        e => fail trouble("could not start $name: $e"),
+    }
+    child.write_all(std.bytes.of_str(input)) catch {
+        // A program that ignores its input may close it early; its exit status decides.
+        std.sys.IoError { kind, .. } => if !(kind is .BrokenPipe) {
+            std.sys.PipeChild.abort(move child)
+            fail trouble("could not write to $name")
+        },
+    }
+    let out = std.sys.PipeChild.close(move child) catch {
+        e => fail trouble("$name did not finish: $e"),
+    }
+    if out.timed_out {
+        fail trouble("$name ran longer than $seconds seconds")
+    }
+    match out.status {
+        .Code { code } => Finished { code, stdout: out.stdout.trim() },
+        _ => fail trouble("$name was killed"),
+    }
+}
+
+priv fn succeed(name: str, args: [str], input: str, seconds: u64) -> str needs {
+    std.sys.Env,
+    std.sys.Process,
+} fails { package_conflict.Trouble } {
+    let done = finish(name, args, input, seconds)?
+    if done.code != 0 {
+        fail trouble("$name exited with ${done.code}")
+    }
+    done.stdout
+}
+
+/// The last `max` bytes of `text`, where a build log says what went wrong.
+pub fn tail(text: str, max: u64) -> str {
+    if text.len() <= max {
+        return text.clone()
+    }
+    let start = text.len() - max
+    while !text.is_char_boundary(start) {
+        start += 1
+    }
+    text[start..text.len()].clone()
+}
+
+/// Reads a file below the protocol's own directory.
+pub fn read(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { package_conflict.Trouble } {
+    let root = setting("PROTOCOL_ROOT")?
+    std.sys.Fs.read_text("$root/$path") catch {
+        std.sys.IoError { .. } => fail trouble("could not read $path"),
+        std.Malformed { .. } => fail trouble("$path is not UTF-8"),
+    }
+}
+
+priv fn prompt(name: str, report: str, evidence: str) -> str needs {
+    std.sys.Env,
+    std.sys.Fs,
+} fails { package_conflict.Trouble } {
+    let instructions = read("prompts/$name.md")?
+    let shown = tail(evidence, MAX_EVIDENCE_BYTES)
+    let said = tail(report, MAX_REPORT_BYTES)
+    "$instructions\n## Report\n\n$said\n\n## Evidence\n\n$shown\n"
+}
+
+/// Asks the diagnosing agent, which gets no session, about `evidence`.
+pub fn diagnose(evidence: str, report: str) -> str needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+} fails { package_conflict.Trouble } {
+    succeed("DIAGNOSE_COMMAND", [], prompt("diagnose", report, evidence)?, 900)?
+}
+
+/// The real machine, agent and person, reached through the programs the Nix module names.
+pub layer Live(move session: str): package_conflict.Desk needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+} {
+    fn status() -> package_conflict.Status fails { package_conflict.Trouble } {
+        let word = succeed("STATUS_COMMAND", [], "", 300)?
+        match word {
+            "healthy" => .Healthy,
+            "running" => .Running,
+            "failed" => .Failed,
+            _ => fail trouble("STATUS_COMMAND printed neither healthy, running nor failed: $word"),
+        }
+    }
+    fn evidence() -> str fails { package_conflict.Trouble } {
+        succeed("EVIDENCE_COMMAND", [], "", 300)?
+    }
+    fn diagnose(evidence: str, report: str) -> str fails { package_conflict.Trouble } {
+        package_conflict.host.diagnose(evidence, report)?
+    }
+    fn repair(evidence: str, report: str) -> str fails { package_conflict.Trouble } {
+        succeed("AGENT_COMMAND", [session.clone()], prompt("repair", report, evidence)?, 14400)?
+    }
+    fn head() -> str fails { package_conflict.Trouble } {
+        succeed("HEAD_COMMAND", [], "", 300)?
+    }
+    fn retry(revision: str) fails { package_conflict.Trouble } {
+        let _ = succeed("RETRY_COMMAND", [revision.clone()], "", 300)?
+    }
+    fn ask(title: str, details: str) fails { package_conflict.Trouble } {
+        let done = finish("NOTIFY_COMMAND", ["ask", title.clone()], details, 300)?
+        // 4 means the message arrived through the fallback only.
+        if done.code != 0 && done.code != 4 {
+            fail trouble("the person could not be asked")
+        }
+    }
+    fn pause() {
+        std.sys.Clock.sleep(std.time.seconds(60))
+    }
+}

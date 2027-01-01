@@ -1,0 +1,8 @@
+Jan 01 03:12:40 nas nightly-build[81201]: Building beast from github:example/config?rev=1111111111111111111111111111111111111111
+Jan 01 03:19:02 nas nightly-build[81201]: error: builder for '/nix/store/3k0v8c-home-manager-path.drv' failed with exit code 25;
+Jan 01 03:19:02 nas nightly-build[81201]:        last 2 log lines:
+Jan 01 03:19:02 nas nightly-build[81201]:        > pkgs.buildEnv error: two given paths contain a conflicting subpath:
+Jan 01 03:19:02 nas nightly-build[81201]:        >   `/nix/store/1q2-clang-wrapper-21.1.8/bin/ld' and `/nix/store/9xz-gcc-wrapper-15.2.0/bin/ld'
+Jan 01 03:19:02 nas nightly-build[81201]: error: 1 dependencies of derivation '/nix/store/77a-nixos-system-beast.drv' failed to build
+Jan 01 03:26:44 nas nightly-build[81201]: Building nas from github:example/config?rev=1111111111111111111111111111111111111111
+Jan 01 03:31:10 nas systemd[1]: nightly-build.service: Main process exited, code=exited, status=1/FAILURE
