@@ -416,6 +416,11 @@ test "problem_key matches canonical jq -cS sha256 output" {
         ("alertname", "test"),
         ("slash", "a\\b"),
     ])) == "nas/test-56b94d46e18f5979"
+    assert kintsugi.alerts.problem_key(map_of([("host", "nas")]))
+        == "nas/null-9c139ea6b5becd0d"
+    assert kintsugi.alerts.problem_key(map_of([("alertname", "x")]))
+        == "null/x-f9fe3a7d8a96221a"
+    assert kintsugi.alerts.problem_key(map_of([])) == "null/null-ca3d163bab055381"
 }
 
 test "label allowlist validates identifiers values and normalizes missing host" {

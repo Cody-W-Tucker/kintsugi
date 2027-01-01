@@ -97,8 +97,8 @@ pub fn normalize_and_validate_labels(labels: Map<str, str>, default_host: str) -
 }
 
 pub fn problem_key(labels: Map<str, str>) -> str {
-    let host = labels.lookup("host") ?? ""
-    let alertname = labels.lookup("alertname") ?? ""
+    let host = labels.lookup("host") ?? "null"
+    let alertname = labels.lookup("alertname") ?? "null"
     let keys: Vec<str> = []
     for key in labels.keys_view() {
         keys.push(key.clone())
