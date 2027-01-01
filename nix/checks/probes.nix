@@ -48,9 +48,8 @@ let
   unclear = ruleNamed before "none-to-act-on-unclear";
 in
 assert unclear.labels.need == "workarounds";
-assert lib.hasInfix "kintsugi_probe_success{" unclear.expr && lib.hasInfix "} == 0" unclear.expr;
-assert lib.hasInfix "absent(kintsugi_probe_last_run_seconds{" unclear.expr;
-assert !(lib.hasInfix "time() -" unclear.expr);
+assert unclear.expr
+  == ''kintsugi_probe_success{need="workarounds",objective="none-to-act-on"} == 0 or absent(kintsugi_probe_last_run_seconds{need="workarounds",objective="none-to-act-on"})'';
 pkgs.runCommandLocal "kintsugi-probes" {
   nativeBuildInputs = [
     pkgs.git
