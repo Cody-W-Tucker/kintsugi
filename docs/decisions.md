@@ -22,7 +22,9 @@ A workaround runs out because time passed or upstream moved, not because of a ch
 
 Probes run from `kin workarounds --test` and never as a flake check, because a fix upstream should start a removal rather than fail the checks of an unrelated change. Builds warn by the date of the last commit, so one commit always warns the same way, while `kin workarounds` uses today's date, so a quiet repository cannot hide an overdue one.
 
-Nothing checks workarounds on a schedule. Updating the system is what makes one unnecessary, and the build that follows already says so with the removal steps, so whoever updates removes it then. A nightly check that gave the whole list to an agent existed for a day and was removed, because it started an agent when nothing was broken.
+Updating the system is what makes a workaround unnecessary, so a host can check them after the update that moves nixpkgs, and an agent then removes what ran out. Build warnings alone were not enough: a build cannot run a probe, and a warning leaves the work to whoever reads it. A nightly check existed for a day and was removed, because it ran when nothing had been updated.
+
+The check gives one agent the whole list, because workarounds often share a file and separate agents would collide. An entry is not given out again while the repair session that has it still exists, so a removal nobody finished comes back by itself. A workaround that another host still needs is left out, since its code has to stay.
 
 ## One problem per agent, one at a time
 
