@@ -40,7 +40,7 @@ flowchart TB
   checker -->|"checks steady reporting and recent alerts for"| recovery
   recovery -->|"closes the reminder task, leaving any left-to-person task open, through"| board
   escalate -->|"opens a quiet task and queues a prompt in a new session, marking it for an approved protocol when asked"| queue
-  probeObj -->|"runs as the Kintsugi user once its interval has passed"| probeRun
+  probeObj -->|"runs as the Kintsugi user when due, by interval or by a changed onChange text"| probeRun
   probeRun -->|"writes its reading for"| exporter
   exporter -->|"carries the reading into"| prom
   agent -->|"reruns to check the fix, recording the new reading"| probeRun
@@ -80,9 +80,13 @@ You get one queued prompt per new problem, with its reading, target, and runbook
 A probe objective alerts like a query objective, so an agent starts only when its recorded reading is off target, unless the objective is alert-only.
 
 - **What goes in:** each probe, as the Kintsugi user; its timer ticks at least hourly and skips until its interval has passed since the last successful run.
+- With `onChange`, the tick skips until the named text changes from the hash recorded by the last successful run.
+- A failed `onChange` run is due again at the next tick, rather than waiting for another change.
 - **What comes out:** one number becomes the reading; nothing means no activity, and no reading reaches Prometheus.
 - Failing, or printing anything but one number, keeps the last reading and is retried at the next tick.
 - If not knowing goes on, an `<objective>-unclear` alert fires with the objective's alert-only setting, and the checker handles it like any other alert.
+- An `onChange` probe has no too-old unclear alert.
+- Its old reading stays right while the text is unchanged; failed and missing readings still alert.
 - **Who uses it:** Prometheus, through the node exporter's textfile collector; an agent rechecking its fix runs the same runner, which records the new reading.
 - **What it relies on:** the node exporter enabled, without which evaluation refuses a host declaring a probe objective.
 - [Decisions](../../docs/decisions.md) records why rechecking records, rather than only reporting.

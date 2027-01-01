@@ -23,7 +23,7 @@ flowchart TB
   need -->|"nests under"| partof
   alerts -->|"become rules"| rules
   query -->|"become rules"| rules
-  probe -->|"run on timers, and reach Prometheus through the node exporter as"| rules
+  probe -->|"run when due, and reach Prometheus through the node exporter as"| rules
   served -->|"explains components to"| coverage
   partof -->|"nests under in the tree"| coverage
 ```
@@ -34,7 +34,7 @@ flowchart TB
 | --- | --- | --- |
 | Need | Experience plus optional alerts, objectives, locations, components, and a parent need | [nix/needs.nix](../../nix/needs.nix) |
 | Objectives and alerts | Each names a reading, a target or expression, a summary, and a runbook; `notifyOnly` makes it tell the person instead of starting an agent | [nix/needs.nix](../../nix/needs.nix) |
-| Probe indicator | A program run on its interval, printing one number, or nothing, or failing | [nix/needs.nix](../../nix/needs.nix) |
+| Probe indicator | A program run on an interval or when its `onChange` text changes, printing one number, or nothing, or failing | [nix/needs.nix](../../nix/needs.nix) |
 | Skill | How an agent declares a need and turns it into monitoring | [skills/kintsugi-needs/](../../skills/kintsugi-needs/) |
 
 ## Need
@@ -63,14 +63,19 @@ An objective or alert turns the experience into something that can fire, in the 
 
 ## Probe indicator
 
-A probe objective runs a program on its interval instead of querying Prometheus, so you can watch what Prometheus cannot already see.
+A probe objective runs a program on an interval or when a named text changes, instead of querying Prometheus, so you can watch what Prometheus cannot already see.
 
-- **What goes in:** the program and its `interval`: it prints one number, or nothing, or fails.
+- **What goes in:** the program and exactly one of `interval` or `onChange`: it prints one number, or nothing, or fails.
+- `onChange` runs the program once for each new text; a query objective takes neither.
+- An hourly tick with the text unchanged only compares the recorded hash and stops.
+- A failed `onChange` run is tried again at the next tick.
 - **What comes out:** a reading Prometheus compares with the target, exactly as for a query objective.
-- **What it relies on:** the default module, whose timers run the program, and an enabled node exporter carrying its reading.
+- **What it relies on:** the default module, whose timers run due programs, and an enabled node exporter carrying its reading.
 - Printing nothing means no activity: there is no reading, and so no alert.
 - Failing, or printing anything but one number, means it could not tell: the last reading is kept.
 - If that goes on, a `<objective>-unclear` alert follows with the objective's `notifyOnly` setting, and evaluation refuses that name for another alert or objective.
-- **What you can change:** the program, the interval, and the target, summary, runbook, and `notifyOnly`, as for any objective.
+- An `onChange` probe has no too-old unclear alert, because nothing changing leaves its old reading right.
+- A failed or missing `onChange` reading still alerts as unclear.
+- **What you can change:** the program, the interval or `onChange` text, and the target, summary, runbook, and `notifyOnly`, as for any objective.
 - A workaround's probe is a different program with the same field name, reproducing a breakage without the workaround.
 - `kin workarounds --test` runs that other probe, and [Workarounds](workarounds.md) covers it.
