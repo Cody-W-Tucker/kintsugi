@@ -137,6 +137,7 @@ A failed overnight build or upgrade can follow a tested workflow instead of the 
 - **What goes in:** the direct report, host evidence, and readings of whether builds are healthy, running, or failed, one a minute while running.
 - **What comes out:** nothing changed when healthy, reboot-required, or service-degraded; a retry for a transient failure; for a package conflict, a repair whose merge upstream confirms before any retry.
 - **What comes out, otherwise:** a question to the person when the cause is unclear, the repair is blocked, or the retry fails or does not finish.
+- A package conflict is an evaluating or building failure caused by the configuration. Once every system has built, a service needing another version is service-degraded, never a conflict to repair.
 - **Who uses it:** only direct reports naming it, on a host whose approved version matches the protocol version; alerts and ordinary reports never reach it.
 - **What it relies on:** host-supplied diagnose, evidence, status, head, contains, and retry commands, and an agent command for the repair.
 - **What you can change:** approval, by setting the approved version after replay passes; the diagnosing agent gets no tools and no session.
