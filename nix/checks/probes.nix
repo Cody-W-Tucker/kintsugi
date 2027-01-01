@@ -36,11 +36,21 @@ let
   command =
     config:
     lib.removeSuffix " --if-due" config.systemd.services.${probe config}.serviceConfig.ExecStart;
-  rules = config: lib.concatStrings config.services.prometheus.rules;
+  rules =
+    config:
+    (builtins.fromJSON (builtins.unsafeDiscardStringContext (lib.concatStrings config.services.prometheus.rules))).groups;
+  ruleNamed =
+    config: name:
+    lib.findFirst (rule: rule.alert == name) (throw "no ${name} rule") (
+      lib.concatMap (group: group.rules) (rules config)
+    );
   before = host "before";
+  unclear = ruleNamed before "none-to-act-on-unclear";
 in
-assert lib.hasInfix "none-to-act-on-unclear" (rules before);
-assert !(lib.hasInfix "time() - kintsugi_probe_last_run_seconds" (rules before));
+assert unclear.labels.need == "workarounds";
+assert lib.hasInfix "kintsugi_probe_success{" unclear.expr && lib.hasInfix "} == 0" unclear.expr;
+assert lib.hasInfix "absent(kintsugi_probe_last_run_seconds{" unclear.expr;
+assert !(lib.hasInfix "time() -" unclear.expr);
 pkgs.runCommandLocal "kintsugi-probes" {
   nativeBuildInputs = [
     pkgs.git

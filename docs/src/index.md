@@ -33,7 +33,7 @@ needs -->|"become rules in"| prometheus
 prometheus -->|"fires alerts, or does not answer"| checker
 checker -->|"hands the longest-firing problem, one per machine, to"| agent
 workarounds -->|"warn at build time that they should be removed"| system
-workarounds -->|"when enabled, a scheduled check hands them to"| agent
+workarounds -->|"when a new lock file starts running, counts entries to act on for"| prometheus
 agent -->|"repairs"| system
 agent -->|"asks and reports on"| board
 board <-->|"questions and answers"| person
