@@ -32,7 +32,7 @@ Only `experience` is required, so a need can start as one sentence.
 
 - `nixosModules.default` adds repair: it generates Prometheus rules from alerts and objectives, watches firing alerts, and sends an agent.
 - `nixosModules.needs` declares needs alone; `nixosModules.workarounds` declares dated workarounds alone.
-- Home Manager mirrors the last two as `homeManagerModules.needs` and `homeManagerModules.workarounds`.
+- Home Manager mirrors the last two as `homeManagerModules.needs` and `homeManagerModules.workarounds`; `homeManagerModules.kin` installs `kin` when `programs.kin.enable` is set, and exposes `programs.kin.skills` (also the flake's top-level `skills` output) for your harness to install.
 
 ## Read the manual
 

@@ -12,6 +12,8 @@ flowchart TB
   report["Coverage report to the person"]
   changed["Coverage changed, against the merge base"]
   tree["Needs tree, nested by part of"]
+  downstream["Downstream Home Manager configuration"]
+  hmkin["Home Manager kin module"]
 
   person -->|"declares, fixes, or deletes a need"| needs
   flake -->|"reads"| components
@@ -22,6 +24,10 @@ flowchart TB
   needs -->|"groups and nests"| tree
   report -->|"shows uncovered components and missing needs to"| person
   tree -->|"shows each need's parts to"| person
+  flake -->|"supplies kin and skills by name to"| hmkin
+  downstream -->|"enables kin in"| hmkin
+  hmkin -->|"names skill directories for wiring into"| downstream
+  hmkin -->|"when enabled, installs kin for"| person
 ```
 
 ## Parts
@@ -32,6 +38,7 @@ flowchart TB
 | kin program | Blood reports over every NixOS host of the flake and its Home Manager users, dispatched as `kintsugi kin` | [src/kin/](../../src/kin/) |
 | Needs tree | Groups needs by name across hosts and nests them by `partOf`; Blood renders it | [src/kin/needs.blood](../../src/kin/needs.blood) |
 | kin wiring | A thin wrapper over the Blood binary, passing the coverage and workarounds Nix readers and git | [nix/kin/default.nix](../../nix/kin/default.nix) |
+| kin in Home Manager | `programs.kin.enable` installs `kin` for a Home Manager user; read-only `programs.kin.skills` names each skill directory, enabled or not | [nix/kin/home-manager.nix](../../nix/kin/home-manager.nix), [flake.nix](../../flake.nix) |
 | Skill | How an agent traces a component to its purpose in the reports | [skills/kintsugi-coverage/](../../skills/kintsugi-coverage/) |
 
 ## Components
@@ -72,3 +79,13 @@ The changed report narrows the judgment to what this change adds or breaks, agai
 - It does not list unwatched needs, even ones this change adds.
 - A failing or unreadable base cache does not stop the comparison: the base is re-evaluated uncached and the report still appears.
 - **Who uses it:** the person, asked about listed items in a change review only if the project wires `coverage --changed` into its pipeline.
+
+## kin in Home Manager
+
+A Home Manager user downstream gets `kin` from `programs.kin.enable`, without a path into this flake's packages.
+
+- **What comes out:** when enabled, the `kin` package in that user's packages.
+- **Who uses it:** a downstream harness configuration, which reads the read-only `programs.kin.skills` and installs those directories itself.
+- **What you can change:** whether `kin` is enabled.
+- Enabling `kin` does not install the skills; the skills option is there whether or not it is enabled.
+- Downstream wiring outside Home Manager uses the flake's top-level `skills` output, which names each directory under `skills/` the same way.
