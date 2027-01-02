@@ -115,15 +115,23 @@
         }
       );
       output = name: lib.mapAttrs (_: outputs: outputs.${name}) perSystem;
+      packages = output "packages";
+      skillEntries = builtins.readDir ./skills;
+      skills = lib.mapAttrs (name: _: ./skills + "/${name}") (
+        lib.filterAttrs (_: type: type == "directory") skillEntries
+      );
     in
     {
-      packages = output "packages";
+      inherit packages skills;
       checks = output "checks";
       devShells = output "devShells";
       formatter = output "formatter";
       nixosModules.default = ./nix/kintsugi.nix;
       nixosModules.needs = ./nix/needs.nix;
       nixosModules.workarounds = ./nix/workarounds.nix;
+      homeManagerModules.kin = import ./nix/kin/home-manager.nix {
+        inherit packages skills;
+      };
       homeManagerModules.needs = ./nix/needs.nix;
       homeManagerModules.workarounds = ./nix/workarounds.nix;
     };
