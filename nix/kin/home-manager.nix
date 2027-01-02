@@ -13,12 +13,12 @@ let
 in
 {
   options.programs.kin = {
-    enable = lib.mkEnableOption "the kin CLI and Kintsugi agent skills";
+    enable = lib.mkEnableOption "the kin CLI";
     skills = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
       readOnly = true;
       default = skills;
-      description = "Kintsugi's agent skills, by skill directory name.";
+      description = "Kintsugi's agent skills, by skill directory name, for your harness configuration to install.";
     };
   };
 
